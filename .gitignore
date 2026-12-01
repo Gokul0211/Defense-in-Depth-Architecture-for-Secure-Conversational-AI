@@ -72,6 +72,7 @@ l4_find_threshold.py
 *.md
 !README.md
 !results.md
+!final_results.md
 !sentinel/eval/data/README.md
 !sentinel/eval/PHASE4_PROTOCOL.md
 

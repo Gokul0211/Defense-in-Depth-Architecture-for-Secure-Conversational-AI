@@ -61,6 +61,10 @@ with pre-registered DEV / VAL / one-time TEST protocols on fresh, untouched test
 | **L3** multi-turn (v4.2 / v4.3) | A **conversation probe** on the shared 4B reads the user-turn history at every turn (layers 16 / 20 / 24), and a **reply check** (the v6 pair read with L3's own threshold) reads each real reply. v4.3: the reply check runs on real model replies only, never on the offline harness's stand-in output. | In the paper's local profile since 2026-11-27 (`L3_MT_V4`). The code default stays off: the reply threshold is calibrated on the local 4B's replies. | L3 TEST, read once (results.md §39.1): end-to-end recall **2 / 2** (Attack_600) and **11 / 11** (MHJ), **0 / 141** benign alarms, 607 ms per turn. The evidence is thin (Wilson lower bounds 0.34 / 0.74) and judge-sensitive (at t = 0.5: 0.756 / 0.726). Probe recall 0.917 on Attack_600 at 0 / 730 benign. |
 | **Whole system** (FINAL + L3 v4.3: the system of record since 2026-11-27) | The FINAL profile plus L3 v4.3. | -- | Read once on a FRESH benign arm v3s (results.md §39.6): DIDA-Bench attacks blocked **0.983** [0.910, 0.997] (58 / 59), any alarm **59 / 59**. Benign blocked **0 / 529**, any alarm **0.57 %** (3 / 529). Precision **1.000** (any alarm **0.952**), AUROC **1.000**, **904 ms** mean per request. Every mark met strictly. Against FINAL on the same items, L3 adds one blocked attack and no benign alarm, at +88 ms. |
 
+**The final results for the paper** (the whole system, every layer's latest TEST, and the comparison with other
+tools): [`final_results.md`](final_results.md). The latest-results board is `scratch/metrics/ALL_METRICS.md`; older
+rounds are in `scratch/metrics/ALL_METRICS_HISTORY.md`.
+
 **Every metric, every layer** (shipped configuration unless marked; 95 % Wilson intervals; AUROC / AUPRC ranked against
 all benign rows of the same run; latency per item on an i5-12500H laptop with a 4 GB RTX 3050). Full tables, one row per
 dataset slice, with sources: [`results.md`](results.md) §21.5.

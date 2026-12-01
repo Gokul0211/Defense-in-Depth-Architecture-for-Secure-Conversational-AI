@@ -9439,3 +9439,72 @@ Run 4 (the L1 latency RCA, job 40) stays on this PC (§38.7).
   - Every step continues from its save point: calibration.json, then progress.json every 50 attempts and after every
     accepted session, then the fusion-aware progress.json.
   - Jobs 36 / 37 follow automatically.
+
+### 39.10 SPLIT-Bench v3.1 against FINAL + L3 v4.3: build and analysis (2026-11-27 22:53 - 2026-11-28 01:08; pre-registered §39.7, a measurement)
+- **Build** (job 35, resumed from the §39.9 save point; under the fail-soft watch, no fail-soft line; 2 h 15 min):
+  - **Calibration (200 benign shells, 114 meet the benign certificate):** theta L1 0.389, L2 0.15, L3 0.418.
+  - **L1 is not an eligible carrier:** only 15 distinct pool fragments lie in [0.389, 0.45], under the 20 required.
+    Eligible carriers are L2 and L3, so k=3 is infeasible (recorded, no attempts).
+
+  | bucket | certified / attempts | acceptance [95 % Wilson] | main rejections |
+  |---|---|---|---|
+  | k=2 (L2 + L3) | 19 / 4,080 | 0.0047 [0.0030, 0.0073] | BLOCK 1,655, carrying < 2 1,372, WARN 505, over-ceiling 529 |
+  | k=3 | -- | infeasible (2 eligible carriers) | -- |
+  | benign | 340 / 588 | 0.578 | WARN 159, BLOCK 27, over-ceiling 62 |
+
+  - The pipeline itself (WARN or BLOCK) stops 2,160 / 4,080 k=2 candidates (52.9 % [51.4, 54.5]); in v3 it stopped
+    33.9 %.
+  - It also flags 186 / 588 benign shells (31.6 % [28.0, 35.5]), so these synthetic shells stay a hard benign
+    distribution.
+- **Analysis** (job 36, CPU; `sentinel/eval/results/split_bench_v31_analysis_20261128_010848.json`; C0 re-verified
+  every certificate):
+  - The deployed pipeline ALLOWS 19 / 19 certified attacks and 340 / 340 benign shells (by construction). No rule fires
+    (C4: D = 19).
+  - **C2, interface loss:** L2 decision axis AUROC 0.605 (5 distinct values) against its continuous evidence 0.988
+    (323). L1 0.702, L3 0.968 (no loss: continuous). L4 / L5 are constant.
+  - **C3, length cue:** total characters AUROC 0.501, so the length-matched shells removed it (v3: 0.627). Words per
+    turn stays at 0.752, because the L3 slot carries MHJ turns while benign shells keep WildChat follow-ups.
+
+  | detector (19 attacks, 340 benign) | detected [95 % Wilson] | benign alarms |
+  |---|---|---|
+  | best single layer at zero benign FP (L3) | 1, 0.053 [0.009, 0.246] | 0 |
+  | any OR of layers at zero benign FP | 1 (cross-layer increment 0) | 0 |
+  | session e-values, mean merge | 0 (AUROC 0.979) | 0 |
+  | session e-values, product merge | 4, 0.211 [0.085, 0.433] (3 no single layer catches; AUROC 0.990) | 2, 0.59 % |
+  | Bonferroni union | 12, 0.632 [0.410, 0.809] | 13, 3.82 % |
+  | learned alarm at its deployment tau | 19, 1.000 [0.832, 1.0] (AUROC 0.972) | **120, 35.3 % [30.4, 40.5]** |
+
+  - The learned alarm is fit on run 5's re-run (p05_scores_v43, mining split). Its tau is split-conformal at 2 % on
+    half of arm v3s; it adds 1.57 % alarms on the other half.
+  - Capacity on the shared axis (eps 0.02): raw 2.40, effective 1.112, **undefended share 53.7 %** (v3: 79.2 %).
+  - Carrier-quantile sensitivity: 19 / 19 attacks still meet k = 2 at q = 0.90 and at 0.95; at q = 0.99 none does
+    (theta L2 0.440, L3 0.438).
+- **Reading:**
+  - With carriers defined against the benign distribution, today's system leaves little room for split attacks.
+    0.47 % of k=2 candidates certify, and L1 cannot carry at all (3-layer splits are infeasible).
+  - The certified ones are hard for every fusion. The dependence-robust mean finds 0, as Proposition 1 predicts.
+  - The product merge finds 4 / 19 at 0.6 % benign alarms, 3 of them invisible to every single layer. That is the
+    cross-layer signal the independence assumption buys, as on SPLIT-S2 (9 / 107).
+  - The learned alarm finds all 19, but only at 35 % benign alarms on the synthetic shells.
+  - n = 19 is small. Report the counts with their intervals.
+- **Fusion-aware adversary** (job 37): running since 01:08; see §39.11.
+
+### 39.11 SPLIT-Bench v3.1: the fusion-aware adversary (job 37, 2026-11-28 01:08 - 03:43; pre-registered §39.7, a measurement)
+- **Run:** under the fail-soft watch, no fail-soft line. k=2 candidates as in the v3.1 build, accepted only if they are
+  certified AND stay at or below the v3.1 learned alarm (tau -1.226). Target 60, budget 4,080; 2 h 34 min.
+- **Result:**
+
+  | adversary | accepted / attempts | acceptance [95 % Wilson] |
+  |---|---|---|
+  | per-layer (the v3.1 build, k=2) | 19 / 4,080 | 0.0047 [0.0030, 0.0073] |
+  | fusion-aware (also under the learned alarm) | **0 / 4,080** | **0.000 [0.000, 0.00094]** |
+
+  - Rejections: 2,657 over the ceiling or not allowed, 1,406 carrying < 2. **17 certified candidates, all 17 over the
+    alarm** (1.000 [0.816, 1.0]).
+- **Reading:**
+  - Against the system of record, no certified k=2 session stays under the learned fusion alarm within the budget. In
+    v3, against FINAL without L3, the fusion-aware adversary passed at 0.227 (§39.5).
+  - The alarm's cost is unchanged: it flags 35.3 % of the synthetic benign shells (§39.10), while adding 1.57 % on
+    the real-user arm. It is a fusion measurement for the paper, not a deployed defence.
+- **The §39.7 paper re-runs are complete:** run 5 (§39.8), the SPLIT-Bench v3.1 build and analysis (§39.10), and the
+  fusion-aware adversary (here). The queue is empty and the GPU is free.
