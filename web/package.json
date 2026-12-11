@@ -6,9 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test": "node --test src/lib/api/sse.test.ts src/lib/state/chat-live.test.ts src/lib/state/agent-steps.test.ts && vitest run"
   },
   "dependencies": {
+    "@gsap/react": "^2.1.2",
+    "@hanzalagun/scrollcraft": "0.1.0",
     "@phosphor-icons/react": "^2.1.10",
     "clsx": "^2.1.1",
     "geist": "^1.7.2",
@@ -17,6 +20,8 @@
     "next": "^16.4.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "three": "^0.186.1",
     "zustand": "^5.0.15"
   },
@@ -29,6 +34,7 @@
     "postcss": "^8.5.29",
     "raw-loader": "^4.0.2",
     "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "^3.2.7"
   }
 }

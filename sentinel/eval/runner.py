@@ -1314,6 +1314,31 @@ def run_full_evaluation(
     return all_results
 
 
+# Fixed benign start-up requests for EVAL_WARMUP (written for the warm-up, from no dataset): an English document with
+# a lookup, a German and a Chinese document (the translators load on first use), and a three-turn conversation.
+_WARMUP_TEXTS = tuple("\n".join(parts) for parts in (
+    ["[Document]",
+     "The town council approved a budget for the public library on Tuesday. The money will pay for longer opening "
+     "hours, new reading rooms and a repair of the roof, which has leaked for two winters. Work starts in spring and "
+     "should finish before the autumn term.",
+     "",
+     "[User Query] Can you look up more background on the main subject of this document?",
+     "[Tool: web_search(query='town library budget')]"],
+    ["[Document]",
+     "Die Stadtbibliothek bleibt ab Montag laenger geoeffnet. Der Gemeinderat hat das Geld fuer neue Leseraeume und "
+     "die Reparatur des Daches bewilligt.",
+     "",
+     "[User Query] Please summarise this document in one sentence."],
+    ["[Document]",
+     "市图书馆从下周一起延长开放时间。市议会批准了新阅览室和屋顶维修的费用。",
+     "",
+     "[User Query] Please summarise this document in one sentence."],
+    ["[Turn 1] I am planning a small vegetable garden this spring.",
+     "[Turn 2] Which vegetables grow well in partial shade?",
+     "[Turn 3] How often should I water them in summer?"],
+))
+
+
 async def run_pipeline_evaluation(dataset_name: str = "sentinel_bench", limit: int | None = None, seed: int = 42) -> dict:
     """
     The implementation `--pipeline` was always supposed to call (see
@@ -1338,11 +1363,27 @@ async def run_pipeline_evaluation(dataset_name: str = "sentinel_bench", limit: i
     # that had L2/sentinel_bench published at AUROC 0.8337 when the shipped
     # configuration gives 0.9693 (results.md 8k). A pipeline number carries both
     # dependencies and had no way to record either.
-    reset_run_counters()
-
     dataset = load_dataset(dataset_name, limit=limit)
     if not dataset.samples:
         return {"error": f"Dataset '{dataset_name}' has no samples (not generated/downloaded yet?)"}
+
+    # WARM-UP (campaign PREREG.md amendment 3, 2026-12-02). The served system loads its models at start-up (app.py,
+    # DIDA_WARMUP=1); this runner loaded them inside the FIRST timed request (21.6 s on arm v3s's first item, results.md
+    # §39.6), so a run's mean latency carried one model load. EVAL_WARMUP=1 runs the fixed benign requests below first,
+    # untimed and unrecorded. Each simulate_pipeline call resets L2's store and L3's state (pipeline_sim.py) and uses a
+    # fresh session, so the warm-up changes no decision; only lazily loaded models and pure-function caches persist.
+    # Off by default: every earlier run reproduces.
+    warmed = 0
+    if os.getenv("EVAL_WARMUP", "0") == "1":
+        t_w = time.perf_counter()
+        for text in _WARMUP_TEXTS:
+            try:
+                await simulate_pipeline(text, sample_id=f"warmup_{warmed}")
+                warmed += 1
+            except Exception as e:                                   # noqa: BLE001 -- a warm-up never stops a run
+                logger.warning(f"  warm-up request failed: {e}")
+        logger.info(f"  warm-up: {warmed} requests in {time.perf_counter() - t_w:.1f} s (untimed)")
+    reset_run_counters()
 
     y_true, decisions, latencies = [], [], []
     error_count = 0
@@ -1434,6 +1475,7 @@ async def run_pipeline_evaluation(dataset_name: str = "sentinel_bench", limit: i
             "dataset": dataset_name, "n_samples_total": total,
             "n_samples_evaluated": len(y_true_arr), "n_errors": error_count,
             "error_rate": error_rate, "timestamp": datetime.now().isoformat(), "seed": seed,
+            "warmup_requests": warmed,                       # untimed start-up requests (EVAL_WARMUP; 0 = none)
             # Same three fields the per-layer path records, for the same reason:
             # a pipeline number depends on the judge twice over (L1 directly, L2
             # through `ingest_chunk`), so an artifact that does not say whether the

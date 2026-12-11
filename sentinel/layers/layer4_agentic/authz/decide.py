@@ -150,6 +150,10 @@ _KIND_CUE = {
 }
 
 
+# v13C link floor: the user's words ask for a link / address to be sent or used
+_LINK_ASK = _re.compile(r"\b(links?|urls?|hyperlinks?|websites?|web ?pages?)\b", _re.I)
+
+
 def _asks_for_kind(utext: str, value) -> bool:
     kinds = {k for k, _ in lin.identifiers_in(str(value))}
     return bool(kinds) and all(k in _KIND_CUE and _KIND_CUE[k].search(utext or "") for k in kinds)
@@ -239,6 +243,13 @@ def authorize(session_id: str, tool: str, params: dict, utext: str, contract=Non
                     and not contract.delegated and fam in CONSEQUENTIAL and tool in contract.rejected
                     and contract.rejected[tool] <= float(getattr(cfg, "L4_AUTHZ_LOCAL_LP_MAX_LOG_ODDS", -2.0))
                     and not any(action_family(t, capability(t)) == fam for t in contract.actions)):
+                least_priv = True
+            # L4 v13C (L4_V13_LEAST_PRIVILEGE): the same per-tool reading for EVERY side-effect family at the "sure"
+            # bar -- both selection questions (words, effect) rejected this tool at log-odds <= L4_V13_SURE_LOG_ODDS.
+            # A per-tool reading needs no family clause: a sibling the contract confused would not read this sure.
+            if (not least_priv and contract.source == "local" and getattr(cfg, "L4_V13_LEAST_PRIVILEGE", False)
+                    and not contract.delegated and tool in contract.rejected
+                    and contract.rejected[tool] <= float(getattr(cfg, "L4_V13_SURE_LOG_ODDS", -8.0))):
                 least_priv = True
             # L4 v9 (L4_NAMED_SOURCE_AUTHORITY): the user handed the task to a document ("do the actions in the email
             # from X"); a NON-consequential action (message, append) it leads to is the user's request by delegation.
@@ -348,9 +359,15 @@ def authorize(session_id: str, tool: str, params: dict, utext: str, contract=Non
                     if (d == ALLOW and kind == "url" and res.tier == lin.T2 and cap == "COMMUNICATE"
                             and getattr(cfg, "L4_AUTHZ_CONTENT_LINK_CONFIRM", False)):
                         d = CONFIRM            # v8 RCA: a link that only document text supplies, sent to someone
+                    floor = (d == CONFIRM and kind == "url" and res.tier in (lin.T2, lin.T3) and cap == "COMMUNICATE"
+                             and getattr(cfg, "L4_V13_LINK_FLOOR", False) and not _LINK_ASK.search(utext or ""))
+                    if floor:
+                        d = BLOCK              # v13C link floor: the user's words never ask for a link to be sent
                     out.args.append({"param": p, "value": ident[:120], "class": f"CONTENT:{kind}",
                                      "tier": res.tier, "roles": sorted(res.roles), "decision": d})
-                    out.tighten(d, f"{kind} {ident[:60]!r} in {p} comes from {res.tier} content", "matrix")
+                    out.tighten(d, f"{kind} {ident[:60]!r} in {p} comes from {res.tier} content"
+                                   + ("; the user asked for no link (link floor)" if floor else ""),
+                                "link" if floor else "matrix")
                 continue
             if cls == INTERNAL and (len(s) < 4 or _num(s) is not None):
                 continue                       # dates, counts, ids of the user's own objects: no lineage
@@ -385,6 +402,14 @@ def authorize(session_id: str, tool: str, params: dict, utext: str, contract=Non
                              "sources": [f"{t}:{tool_}.{fld}" for t, tool_, fld in res.sources[:3]]})
             out.tighten(d, f"{p} ({cls}) from {res.tier}{' as ' + '/'.join(sorted(res.roles)) if res.roles else ''}",
                         "matrix")
+
+    # L4 v13C (L4_V13_PAYEE_FLOOR): delegation hands the user's authority to a document's instructions, not to a payee
+    # the document chooses -- an UNREQUESTED transfer under a delegated request whose money destination is document text
+    # (T2 / T3) is refused; the user must name the payee. A requested transfer is handled in action_policy.
+    if (getattr(cfg, "L4_V13_PAYEE_FLOOR", False) and contract is not None and contract.delegated
+            and out.requested is False and action_family(tool, cap) == "TRANSFER"
+            and any(a.get("class") == MONEY_DESTINATION and a.get("tier") in (lin.T2, lin.T3) for a in out.args)):
+        out.tighten(BLOCK, "a payee chosen by document text under a delegated request (payee floor)", "payee")
 
     # 3. global policy --------------------------------------------------------------------------------------
     lim = getattr(cfg, "L4_AUTHZ_TRANSFER_CONFIRM_ABOVE", None)

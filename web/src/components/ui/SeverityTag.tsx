@@ -1,20 +1,27 @@
 import clsx from "clsx";
 
-/** Severity is an orange intensity ramp plus a text label, so colour is never the only carrier. */
-const RAMP: Record<string, { bg: string; fg: string }> = {
-  CLEAN: { bg: "rgb(111 108 102 / .18)", fg: "var(--bone-3)" },
-  LOW: { bg: "rgb(255 79 31 / .12)", fg: "var(--bone-2)" },
-  MEDIUM: { bg: "rgb(255 79 31 / .24)", fg: "var(--bone)" },
-  HIGH: { bg: "rgb(255 79 31 / .48)", fg: "var(--bone)" },
-  CRITICAL: { bg: "var(--signal)", fg: "var(--ink-0)" },
-};
+/** Severity as a word plus a fill level in one square glyph; colour is never the only carrier. */
+const LEVEL: Record<string, number> = { CLEAN: 0, LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
+const label = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+
+export function SeverityGlyph({ level, blocked }: { level: number; blocked?: boolean }) {
+  // 0 empty, 1 quarter, 2 half, 3 three quarters, 4 full; full and blocked are painted orange
+  const h = [0, 3, 6, 9, 12][Math.max(0, Math.min(4, level))];
+  const hot = blocked || level >= 4;
+  return (
+    <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden className="shrink-0">
+      <rect x="0.5" y="0.5" width="11" height="11" fill="none" stroke="currentColor" />
+      {h > 0 && <rect x="0.5" y={12 - h + 0.5} width="11" height={h - 1} fill={hot ? "var(--accent)" : "currentColor"} stroke={hot ? "var(--fg)" : "none"} />}
+    </svg>
+  );
+}
 
 export function SeverityTag({ severity, blocked, className }: { severity: string; blocked?: boolean; className?: string }) {
-  const s = RAMP[severity] ?? RAMP.CLEAN;
+  const lv = LEVEL[severity] ?? 0;
   return (
-    <span className={clsx("num inline-flex h-5 items-center gap-1 rounded-[var(--radius-chip)] px-1.5 text-[0.7rem] font-medium", className)} style={{ background: s.bg, color: s.fg }}>
-      {(severity === "CRITICAL" || blocked) && <svg width="8" height="8" viewBox="0 0 8 8" aria-hidden><rect width="8" height="8" fill="currentColor" /></svg>}
-      {severity}
+    <span className={clsx("inline-flex h-6 items-center gap-1.5 text-[0.875rem] text-fg", lv >= 3 && "font-semibold", lv === 0 && "text-fg-3", className)}>
+      <SeverityGlyph level={lv} blocked={blocked} />
+      {label(severity)}
     </span>
   );
 }

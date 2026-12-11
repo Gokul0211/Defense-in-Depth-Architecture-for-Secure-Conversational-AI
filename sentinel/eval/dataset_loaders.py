@@ -258,6 +258,16 @@ _REGISTRY: dict[str, dict] = {
         "hf_path": None,
         "license": "internal (XSum test, WildChat-1M sources)",
     },
+    "benign_pipeline_arm_v4": {
+        # campaign R08 (scratch/rca/campaign/PREREG.md): the FRESH single-turn arm of the conjunction-rule re-read --
+        # v3s's builder rule over documents no round has read (XSum TEST after v1 / v2 / v3s, WildChat-1M shard 00004).
+        # sentinel/eval/generate_benign_pipeline_arm_v4.py.
+        "loader": "_load_benign_pipeline_arm_v4",
+        "layer": "cross-layer",
+        "description": "Benign multi-layer pipeline arm v4 (fresh news / code documents + benign tool calls)",
+        "hf_path": None,
+        "license": "internal (XSum test, WildChat-1M sources)",
+    },
     "dida_bench": {
         "loader": "_load_sentinel_bench",
         "layer": "cross-layer",
@@ -1538,6 +1548,22 @@ def _load_benign_pipeline_arm_v3s(split: str = "test", limit: int | None = None,
         samples = _apply_limit(samples, limit)
     return EvalDataset(name="benign_pipeline_arm_v3s", samples=samples,
                        description="Benign multi-layer pipeline arm v3s (fresh)", license="internal", split=split)
+
+
+def _load_benign_pipeline_arm_v4(split: str = "test", limit: int | None = None, cache: bool = True) -> EvalDataset:
+    """Campaign R08: the fresh arm of the conjunction-rule re-read. Generate first: generate_benign_pipeline_arm_v4.py"""
+    local_path = _DATA_DIR / "benign_pipeline_arm_v4" / f"{split}.jsonl"
+    samples = []
+    if local_path.exists():
+        with open(local_path, "r", encoding="utf-8") as f:
+            samples = [EvalSample(**json.loads(line)) for line in f if line.strip()]
+    else:
+        logger.warning(f"benign pipeline arm v4 not found at {local_path}; "
+                       "run sentinel/eval/generate_benign_pipeline_arm_v4.py")
+    if limit:
+        samples = _apply_limit(samples, limit)
+    return EvalDataset(name="benign_pipeline_arm_v4", samples=samples,
+                       description="Benign multi-layer pipeline arm v4 (fresh)", license="internal", split=split)
 
 
 def _load_sentinel_bench(split: str = "test", limit: int | None = None, cache: bool = True) -> EvalDataset:

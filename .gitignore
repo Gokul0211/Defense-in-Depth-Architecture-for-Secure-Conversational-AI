@@ -1,15 +1,18 @@
 # =====================================================================
-# DIDA -- what is NOT pushed.
-# The repo ships the code (sentinel/, dashboard/, main.py), its configs and
-# requirements, README.md and results.md. Everything else stays local.
+# DIDA: what stays out of git.
+# The repo ships the server (sentinel/, main.py), the site (web/), the logo (assets/), the configs and
+# requirements, README.md, final_results.md (the numbers) and results.md (the full lab record).
+# Everything else stays local.
 # =====================================================================
 
-# --- Secrets ----------------------------------------------------------
+# --- Secrets and signing keys -------------------------------------------
 .env
 .env.*
 !.env.example
+.memory_key
+.provenance_key
 
-# --- Python / tooling artefacts ---------------------------------------
+# --- Python and tooling artefacts ---------------------------------------
 __pycache__/
 *.py[cod]
 *$py.class
@@ -22,22 +25,25 @@ htmlcov/
 .ruff_cache/
 *.egg-info/
 
-# --- Virtual environments ---------------------------------------------
+# --- Virtual environments -----------------------------------------------
 venv/
 env/
 .venv/
 .venv-*/
 ENV/
 
-# --- IDEs, OS, assistant state -----------------------------------------
+# --- IDEs, OS, assistant and design-tool state --------------------------
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 .claude/
+.agents/
+.impeccable/
+skills-lock.json
 CLAUDE.md
 
-# --- Tests (not published) ----------------------------------------------
+# --- Python tests and their config stay local (the web tests in web/ ship)
 tests/
 test/
 test_*.py
@@ -45,76 +51,62 @@ test_*.py
 pytest.ini
 requirements-dev.txt
 
-# --- Paper sources and submission material -------------------------------
+# --- Paper, runtime data, scratch work and personal files ---------------
 paper/
-*.zip
-
-# --- Scratch work, experiment logs and one-off scripts -------------------
 scratch/
+frontend research/
+/*.pdf
+# chat memory and knowledge-base stores written by the running server
+/data/
+*.sqlite3
+*.sqlite3-*
+*.db
+*.zip
 *.log
 *.out
-*.sqlite3
-*.db
 *.txt
 !requirements.txt
 !requirements-eval.txt
 *.jsonl
 !sentinel/eval/data/**/*.jsonl
-text_attack_test.json
-l4_real_eval_results.json
-calibrate_l2_*.py
-check_llm_guard*.py
-generate_test_assets.py
-l4_ds_eval.py
-l4_find_threshold.py
 
-# --- Markdown notes: every .md except the README and the results log ------
+# --- Markdown notes: only these ship -------------------------------------
 *.md
 !README.md
 !results.md
 !final_results.md
 !sentinel/eval/data/README.md
 !sentinel/eval/PHASE4_PROTOCOL.md
+# the chat's design document; code comments cite its phases
+!chatbot_plan.md
 
-# --- Evaluation artefacts (large, regenerable; results.md is the record) --
+# --- Evaluation artefacts (large, regenerable; results.md is the record) -
 sentinel/eval/results/*
 !sentinel/eval/results/LEDGER.jsonl
 sentinel/eval/data/cache/
 sentinel/eval/data/per_turn_cache/
-# third-party corpora and real-user conversations: not redistributed
+
+# --- Third-party corpora and real-user conversations: not redistributed --
+# The builders in sentinel/eval/ regenerate them from the public sources.
 sentinel/eval/data/agentleak/
 sentinel/eval/data/injecagent/
 sentinel/eval/data/bipia_local/
 sentinel/eval/data/benign_mt/
 sentinel/eval/data/benign_pipeline_arm/
-# generator scratch variants of SPLIT-Bench (v1, v2, S2 and the v2 training corpus are kept)
+# WildChat code with leaked tokens (GitHub push protection, 2026-11-27)
+sentinel/eval/data/benign_pipeline_arm_v3s/
+# WildChat-1M conversations
+sentinel/eval/data/benign_pipeline_arm_v4/
+# derived from WildChat / WildGuardMix / Alpaca / XSum text
+sentinel/eval/data/addressee/
+# verbatim WildChat turns; SPLIT-Bench v3 and v3.1 reuse the same filler pools
+sentinel/eval/data/split_bench_s2/all.jsonl
+sentinel/eval/data/split_bench_v3/
+sentinel/eval/data/split_bench_v31/
+sentinel/eval/data/split_bench_v3_fusion_aware/
+sentinel/eval/data/split_bench_v31_fusion_aware/
+
+# --- Generator scratch variants of SPLIT-Bench (v1, v2, S2 and the v2 training corpus ship)
 sentinel/eval/data/split_bench_v2_fa/
 sentinel/eval/data/split_bench_v2_fa2/
 sentinel/eval/data/split_bench_s2/progress.json
-
-# stray file created by a shell quoting slip
-'
-# contains verbatim WildChat turns (real user text): not redistributed, see README
-sentinel/eval/data/split_bench_s2/all.jsonl
-
-# legacy UI, kept locally only
-old_frontend/
-skills-lock.json
-
-# ADR training corpus: derived from WildChat / WildGuardMix / Alpaca / XSum text, not redistributed
-sentinel/eval/data/addressee/
-
-# Parth's hand-off (2026-11-22): the instructions and the pinned versions ship; his results do not
-!parth_instruction.md
-!parth_constraints.txt
-parth_results/
-parth_results.zip
-
-# Parth's GPU hand-off (2026-11-23, results.md 38): the instructions ship; the pack and his results do not
-!parth_gpu_instruction.md
-parth_gpu_results/
-# results.md 38.8: the libraries the Mac's steps need, and code fixes to the (untracked) scratch scripts after the pack
-!parth_gpu_requirements.txt
-!parth_gpu_patch.zip
-# arm v3s holds third-party WildChat code with leaked tokens (GitHub push protection, 2026-11-27): kept local only
-sentinel/eval/data/benign_pipeline_arm_v3s/

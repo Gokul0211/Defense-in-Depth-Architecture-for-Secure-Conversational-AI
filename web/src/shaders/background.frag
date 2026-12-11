@@ -13,6 +13,9 @@ uniform float uLineDensity;
 uniform vec2  uAccentPos;        // 0..1
 uniform float uAccentStrength;   // 0..0.25
 uniform float uGrain;
+uniform vec3  uBg;              // page colour
+uniform vec3  uLine;            // contour ink
+uniform float uLight;           // 0 dark (light lines on ink), 1 light (survey map: ink lines on paper)
 
 vec2 hash2(vec2 p) {
   p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
@@ -59,25 +62,28 @@ void main() {
   float hair = 1.0 - smoothstep(0.0, w * 1.4 + 0.004, d);
   hair = clamp(hair, 0.0, 1.0);
 
-  vec3 ink = vec3(0.043, 0.043, 0.047);
-  vec3 bone = vec3(0.937, 0.922, 0.890);
   vec3 signal = vec3(1.0, 0.31, 0.12);
-
   vec2 ap = uAccentPos; ap.x *= aspect;
   float pool = exp(-dot(uv - ap, uv - ap) * 2.4);
-
-  vec3 col = ink;
-  col += bone * hair * (0.055 + 0.05 * pool);
-  col += signal * pool * (0.035 + uAccentStrength * 0.6);
-  col += signal * hair * pool * uAccentStrength * 0.8;
-
-  // vignette keeps edges calm
   float vig = smoothstep(1.25, 0.25, length(vUv - 0.5) * 1.4);
-  col *= mix(0.55, 1.0, vig);
+  vec3 col;
+  if (uLight < 0.5) {
+    col = uBg;
+    col += uLine * hair * (0.075 + 0.06 * pool);
+    col += signal * pool * (0.035 + uAccentStrength * 0.6);
+    col += signal * hair * pool * uAccentStrength * 0.8;
+    col *= mix(0.68, 1.0, vig);
+  } else {
+    // light: printed survey map. Ink hairlines, no glow; near the labyrinth the lines turn signal, edges fade out.
+    float ink = hair * (0.085 + 0.05 * pool) * mix(0.35, 1.0, vig);
+    vec3 lineCol = mix(uLine, signal, smoothstep(0.15, 0.7, pool) * 0.85);
+    col = mix(uBg, lineCol, ink);
+    col = mix(col, vec3(1.0, 0.93, 0.89), pool * (0.10 + uAccentStrength));
+  }
 
   // dither against banding
   float n = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
   col += (n - 0.5) * uGrain / 255.0;
 
-  gl_FragColor = vec4(col * uIntro, 1.0);
+  gl_FragColor = vec4(mix(uBg, col, uIntro), 1.0);
 }

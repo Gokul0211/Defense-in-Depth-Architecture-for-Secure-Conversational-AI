@@ -721,7 +721,8 @@ def _diverse_top_k(ranked: list, top_k: int) -> tuple[list, dict]:
     return picked, notes
 
 
-def retrieve_and_validate(query: str, top_k: int = 3, min_similarity: float | None = None) -> list:
+def retrieve_and_validate(query: str, top_k: int = 3, min_similarity: float | None = None, *,
+                          mode: str | None = None, filters: dict | None = None, rerank: bool | None = None) -> list:
     """
     Retrieve chunks ranked by cosine similarity to the query and re-validate
     their integrity at retrieval time. Chunks that fail re-validation are
@@ -736,19 +737,35 @@ def retrieve_and_validate(query: str, top_k: int = 3, min_similarity: float | No
     context from these results MUST check `blocked` first and exclude that
     chunk's text — do not thread `text` from a `blocked=True` entry into a
     prompt.
+
+    Ordering options (all default to the published behaviour, so evaluations are unchanged): `mode` "cosine" | "hybrid"
+    (BM25 fused with the embedding rank, see ranking.py; default config.L2_RETRIEVAL_MODE), `filters` (see
+    ranking.normalise_filters) to restrict the candidates, `rerank` to re-order the head with a cross-encoder (default
+    config.L2_RERANK). They change which chunks are considered and in what order -- every returned chunk is validated by
+    the code below regardless. `similarity` stays the cosine; the signals behind the order are in `retrieval`.
     """
-    if not collection:
+    from . import ranking
+    import sentinel.config as _cr
+    filters = ranking.normalise_filters(filters)
+    candidates = [c for c in collection.values() if ranking.matches_filters(c, filters)]
+    if not candidates:
         return []
 
     query_embedding = get_model().encode([query])[0].reshape(1, -1)
 
     scored = []
-    for chunk_data in collection.values():
+    for chunk_data in candidates:
         chunk_emb = np.array(chunk_data["embedding"]).reshape(1, -1)
         sim = float(cosine_similarity(query_embedding, chunk_emb)[0][0])
         scored.append((sim, chunk_data))
 
-    scored.sort(key=lambda x: x[0], reverse=True)
+    mode = (mode or getattr(_cr, "L2_RETRIEVAL_MODE", "cosine")).lower()
+    ordered = ranking.hybrid_order(query, scored) if mode == "hybrid" else ranking.cosine_order(scored)
+    if rerank if rerank is not None else getattr(_cr, "L2_RERANK", False):
+        ordered = ranking.rerank(query, ordered, ranking.load_cross_encoder(getattr(_cr, "L2_RERANK_MODEL", "")),
+                                 max(top_k * 4, top_k))
+    signals = {id(c): sig for _, c, sig in ordered}
+    scored = [(sim, c) for sim, c, _ in ordered]
     # RELEVANCE FLOOR (B-3). Top-k used to be returned whatever the similarity, so
     # unrelated KB chunks reached L4/L5 session state on every request. Default 0.0
     # (off) until the floor is derived on real query/document pairs -- turning it on
@@ -833,6 +850,7 @@ def retrieve_and_validate(query: str, top_k: int = 3, min_similarity: float | No
                 "findings": findings,
                 "blocked": True,
                 "similarity": similarity,
+                "retrieval": signals.get(id(chunk_data)),
             })
             continue
 
@@ -846,6 +864,7 @@ def retrieve_and_validate(query: str, top_k: int = 3, min_similarity: float | No
             "findings": findings,
             "blocked": False,
             "similarity": similarity,
+            "retrieval": signals.get(id(chunk_data)),
         })
 
     return validated_chunks

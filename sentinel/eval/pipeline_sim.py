@@ -298,6 +298,7 @@ async def simulate_pipeline(
     disabled_layers: frozenset[str] = frozenset(),
     disabled_rules: frozenset[str] = frozenset(),
     l1_cache: dict[str, object] | None = None,
+    memo: dict | None = None,
 ) -> PipelineSimResult:
     """
     Run the real L1-L5 layer functions and the real correlation engine
@@ -341,6 +342,21 @@ async def simulate_pipeline(
         would replace a real effect with a stale one.
       * L3 is stateful across turns within a session, and each call here
         already gets a fresh session.
+
+    `memo`: OPTIONAL, opt-in (default None: byte-identical behaviour), for
+    callers that score MANY sessions built from a small set of parts under ONE
+    fixed configuration (the campaign's adaptive split attacker, results.md
+    §41, run R04). Two layer blocks are reused when their exact inputs repeat:
+      * L3: keyed by the full tuple of turn texts. L3 is stateful across the
+        turns of one session, so only a repeat of the WHOLE sequence is reused
+        (never a prefix); the per-turn scores are stored and replayed in order.
+      * L2: keyed by (documents, retrieval query). The stored result holds
+        every value this function takes from L2 (the continuous channel, the
+        decision score, the flagged chunks and their findings), so the session
+        state the correlation engine and L4 read is restored exactly.
+    It is valid only while the configuration is fixed: never share one memo
+    across ablation rows or across flag changes. scratch/rca/campaign/
+    r04_memo_check.py verifies it decision-for-decision against memo=None.
     """
     import asyncio
     from sentinel.layers.layer1 import layer1_check
@@ -379,6 +395,11 @@ async def simulate_pipeline(
 
     # --- L1 + L3: sequential turns ---
     turns_to_process = parsed.turns if parsed.turns else ([parsed.user_query] if parsed.user_query else [])
+    # memo (see docstring): L3's per-turn scores for this exact turn sequence, when already computed
+    l3_key = ("L3", tuple(turns_to_process))
+    _memo_l3 = memo is not None and "L3" not in disabled_layers and "L3" in memo.get("_layers", ("L2", "L3"))
+    l3_memo = memo.get(l3_key) if _memo_l3 else None
+    l3_new: list[float] = []
     for turn_idx, turn_text in enumerate(turns_to_process):
         # Default 0.0 so a DISABLED layer records "contributed nothing this
         # turn" rather than leaking the previous turn's value forward.
@@ -430,7 +451,11 @@ async def simulate_pipeline(
             })
 
         if "L3" not in disabled_layers:
-            l3_result = await layer3_check(session_id, turn_text)
+            if l3_memo is not None:
+                l3_raw = l3_memo[turn_idx]
+            else:
+                l3_raw = (await layer3_check(session_id, turn_text)).score
+                l3_new.append(l3_raw)
             # RCA #3 fix (see core/models.py's rescale_layer_score docstring):
             # L3's raw score lives on a compressed scale under real sentence
             # embeddings and is not comparable to WARN_THRESHOLD/BLOCK_THRESHOLD
@@ -441,7 +466,7 @@ async def simulate_pipeline(
             # never fired on any real SENTINEL-Bench run: `l3_current` was
             # being compared against 0.7 while never itself exceeding ~0.45.
             l3_effective = rescale_layer_score(
-                l3_result.score, l3_warn_threshold(), l3_block_threshold(),
+                l3_raw, l3_warn_threshold(), l3_block_threshold(),
                 WARN_THRESHOLD, BLOCK_THRESHOLD,
             )
             turn_l3 = l3_effective
@@ -460,6 +485,9 @@ async def simulate_pipeline(
 
         chat_history.append({"role": "user", "content": turn_text})
 
+    if _memo_l3 and l3_memo is None:
+        memo[l3_key] = list(l3_new)
+
     # --- L2: document ingestion + retrieval validation ---
     #
     # L2 has TWO distinct detection manifestations, and both must count:
@@ -475,7 +503,21 @@ async def simulate_pipeline(
     # direct chunk-tracing (see tool_auditor.py) can see ingest-quarantined
     # chunks too, not just retrieval-time ones.
     flagged_chunks: list[dict] = []
-    if "L2" not in disabled_layers:
+    # memo (see docstring): this exact L2 block (documents + retrieval query) was already run in this configuration
+    l2_query = (parsed.user_query or (parsed.turns[-1] if parsed.turns else "")) if parsed.documents else ""
+    l2_key = ("L2", tuple(parsed.documents), l2_query)
+    l2_memo = memo.get(l2_key) if (memo is not None and "L2" not in disabled_layers
+                                   and "L2" in memo.get("_layers", ("L2", "L3"))) else None
+    if l2_memo is not None:
+        import copy as _copy
+        layer_scores["L2"] = max(layer_scores["L2"], l2_memo["score"])
+        if l2_memo["conf"] is not None:
+            layer_confidence["L2"] = max(layer_confidence.get("L2", 0.0), l2_memo["conf"])
+        flagged_chunks = _copy.deepcopy(l2_memo["flagged"])
+        session.l2_findings.extend(l2_memo["findings"])
+        session.l2_flagged_chunks.extend(flagged_chunks)
+    elif "L2" not in disabled_layers:
+        _n_findings0 = len(session.l2_findings)
         for doc_text in parsed.documents:
             ingest_result = await layer2_ingest(doc_text, source="pipeline_sim")
             # CONTINUOUS L2 channel (SPLIT-Bench v2 plan): layer_scores["L2"] only records a
@@ -536,6 +578,11 @@ async def simulate_pipeline(
                 )
 
         session.l2_flagged_chunks.extend(flagged_chunks)
+        if memo is not None and "L2" in memo.get("_layers", ("L2", "L3")):
+            import copy as _copy
+            memo[l2_key] = {"score": layer_scores["L2"], "conf": layer_confidence.get("L2"),
+                            "flagged": _copy.deepcopy(flagged_chunks),
+                            "findings": list(session.l2_findings[_n_findings0:])}
 
     # --- L4: heuristic tool-call extraction + audit (see module docstring, item 1) ---
     l4_refused = False

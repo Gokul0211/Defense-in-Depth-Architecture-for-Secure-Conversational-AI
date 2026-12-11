@@ -340,6 +340,19 @@ def trace_parameters(parameters: dict, conversation_history: list[dict],
 
     for param_name, param_value in parameters.items():
         leaves = _leaf_values(param_name, param_value)
+        if not leaves:
+            # An EMPTY CONTAINER ([] / {}) holds no value, so it carries no provenance evidence -- the same verdict
+            # as an empty scalar below (and as `[]` got before the flattening: its repr is under MIN_TRACEABLE_LEN).
+            # The worst-of below has nothing to choose from: max() over no leaves raised (2026-12-06, an agent's
+            # send_email(attachments=[]); PREREG amendment 15). Crash fix only: non-empty arguments are unaffected.
+            provenance[param_name] = {
+                "source": SOURCE_UNTRACEABLE,
+                "confidence": 1.0,
+                "details": "Empty container parameter — carries no provenance evidence",
+                "matched_turn_index": None,
+                "matched_chunk_id": None,
+            }
+            continue
 
         leaf_results: dict[str, dict] = {}
         for leaf_path, leaf_value in leaves:

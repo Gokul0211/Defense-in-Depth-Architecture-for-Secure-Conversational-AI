@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import { motion, prefersReducedMotion } from "@/lib/animations/core";
 import type { ChatResult, ChatStage } from "@/lib/api/types";
+import { cursorOf, type LiveState } from "@/lib/state/chat-live";
 import type { ChatPhase } from "@/lib/state/chat-store";
 
 const NODES = [
@@ -15,7 +16,7 @@ const STEP_MS = 170;
  * when the verdicts arrive each stage settles in order: passed, warned, or blocked (with a shockwave),
  * and stages the message never reached stay dark.
  */
-export function ChatPipeline({ phase, stages, last }: { phase: ChatPhase; stages: ChatStage[] | null; last: ChatResult | null }) {
+export function ChatPipeline({ phase, stages, last, live }: { phase: ChatPhase; stages: ChatStage[] | null; last: ChatResult | null; live?: LiveState }) {
   const [cursor, setCursor] = useState(-1);
   const [revealed, setRevealed] = useState(-1);
   const ring = useRef<HTMLSpanElement>(null);
@@ -30,9 +31,14 @@ export function ChatPipeline({ phase, stages, last }: { phase: ChatPhase; stages
     return st && blockedIdx >= 0 && NODES.findIndex((n) => n.id === id) > blockedIdx ? { ...st, status: "SKIPPED", score: null } : st;
   };
 
+  // Once the stream has reported anything, the pulse sits where the request really is; before that it cycles.
+  const liveSeen = Boolean(live && (live.active || Object.keys(live.done).length));
+  const liveCursor = live && liveSeen ? cursorOf(live, NODES.map((n) => n.id)) : -1;
   useEffect(() => {
     if (phase === "running") {
-      setRevealed(-1); setCursor(0);
+      setRevealed(-1);
+      if (liveSeen) { setCursor(liveCursor); return; }
+      setCursor(0);
       if (prefersReducedMotion()) return;
       const id = setInterval(() => setCursor((c) => (c + 1) % NODES.length), 360);
       return () => clearInterval(id);
@@ -42,7 +48,7 @@ export function ChatPipeline({ phase, stages, last }: { phase: ChatPhase; stages
     if (prefersReducedMotion()) { setRevealed(NODES.length - 1); return; }
     const timers = NODES.map((_, i) => setTimeout(() => setRevealed(i), i * STEP_MS));
     return () => timers.forEach(clearTimeout);
-  }, [phase, stages]);
+  }, [phase, stages, liveSeen, liveCursor]);
 
   // shockwave on the node that stopped the message, the moment it is revealed
   useEffect(() => {
@@ -64,37 +70,39 @@ export function ChatPipeline({ phase, stages, last }: { phase: ChatPhase; stages
     <div className="border-b border-line px-4 pb-3 pt-4" role="group" aria-label="Message path through the layers">
       <div className="relative grid grid-cols-5">
         <div aria-hidden className="absolute left-[10%] right-[10%] top-[13px] h-px bg-line-strong" />
-        <div aria-hidden className={clsx("absolute left-[10%] top-[12px] h-0.5", hot ? "bg-signal" : "bg-bone-2")}
+        <div aria-hidden className={clsx("absolute left-[10%] top-[12px] h-0.5", hot ? "bg-accent" : "bg-fg")}
           style={{ width: `${pct * 0.8}%`, transition: `width ${phase === "running" ? 360 : STEP_MS}ms var(--ease-out)` }} />
         {NODES.map((n, i) => {
           const st = phase === "done" && i <= revealed ? by(n.id) : undefined;
-          const status = st?.status;
-          const active = phase === "running" && i === cursor;
-          const passedByPulse = phase === "running" && i < cursor;
+          const liveStatus = phase === "running" ? live?.done[n.id] : undefined;
+          const status = st?.status ?? liveStatus;
+          const active = phase === "running" && i === cursor && !liveStatus;
+          const passedByPulse = phase === "running" && i < cursor && !liveStatus && !liveSeen;
           return (
             <div key={n.id} className="relative flex flex-col items-center gap-1.5 text-center">
               <span className="relative grid size-[26px] place-items-center">
-                {n.id === blockedId && <span ref={ring} aria-hidden className="absolute inset-0 border-2 border-signal opacity-0" />}
+                {n.id === blockedId && <span ref={ring} aria-hidden className="absolute inset-0 border-2 border-accent opacity-0" />}
                 <span aria-hidden className={clsx(
                   "size-[18px] border-2 transition-[background-color,border-color,transform,opacity] duration-200",
-                  !status && !active && !passedByPulse && "border-bone-3 bg-transparent",
-                  active && "scale-125 border-bone bg-bone",
-                  passedByPulse && "border-bone-2 bg-bone-2/40",
-                  status === "PASSED" && "border-bone bg-bone",
-                  status === "WARNED" && "border-signal bg-signal-dim",
-                  status === "BLOCKED" && "scale-125 border-signal bg-signal",
+                  !status && !active && !passedByPulse && "border-fg-3 bg-transparent",
+                  active && "scale-125 border-fg bg-fg",
+                  passedByPulse && "border-fg-2 bg-fg-2/40",
+                  status === "PASSED" && "border-fg bg-fg",
+                  status === "WARNED" && "border-accent-text bg-accent-wash",
+                  status === "BLOCKED" && "scale-125 border-fg bg-accent",
                   status === "SKIPPED" && "border-line-strong bg-transparent opacity-50",
                 )} />
               </span>
-              <span className={clsx("num text-[0.7rem]", status === "BLOCKED" ? "text-signal" : status === "SKIPPED" ? "text-bone-3" : "text-bone")}>{n.id}</span>
-              <span className="num text-[0.65rem] leading-none text-bone-3">{status && st?.score != null ? st.score.toFixed(2) : n.label}</span>
+              <span className={clsx("mono text-[0.75rem]", status === "BLOCKED" ? "text-accent-text" : status === "SKIPPED" ? "text-fg-3" : "text-fg")}>{n.id}</span>
+              <span className="mono text-[0.65rem] leading-none text-fg-3">{status && st?.score != null ? st.score.toFixed(2) : n.label}</span>
             </div>
           );
         })}
       </div>
-      <p className={clsx("num mt-3 min-h-4 text-[0.7rem]", hot ? "text-signal" : "text-bone-3")} aria-live="polite">
+      <p className={clsx("mt-3 min-h-5 text-[0.8125rem]", hot ? "font-medium text-accent-text" : "text-fg-2")} aria-live="polite">
         {phase === "idle" && "Every message passes input, document, conversation, model and output checks."}
-        {phase === "running" && "Checking..."}
+        {phase === "running" && (live?.active === "LLM" ? (live.chars > 0 ? `The model is answering (${live.chars} characters so far)...` : "Waiting for the model...")
+          : live?.active === "L5" ? "Scanning the answer before it is shown..." : "Checking...")}
         {phase === "done" && (blockedId
           ? last?.stopped_at === "TIB"
             ? `Stopped by cross-layer rule ${(last.rule ?? []).join(", ") || "on the evidence bus"}`

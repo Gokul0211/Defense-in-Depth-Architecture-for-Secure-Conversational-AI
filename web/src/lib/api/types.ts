@@ -118,7 +118,41 @@ export interface ChatResult {
   rule?: string[] | null;
   model: string | null;
   retrieved?: RetrievedChunk[];
+  /** Why the model stopped: "stop", or "length" when it hit max_tokens (then `truncated` is true). */
+  finish_reason?: string | null;
+  truncated?: boolean;
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | null;
+  /** How many of the oldest messages were left out of what the model was sent, to fit its context. */
+  history_dropped?: number;
+  /** True when those older messages were folded into a short summary the model was given instead. */
+  history_summarised?: boolean;
+  /** The settings that actually applied, after the server's clamping. */
+  options?: ChatOptions;
+  /** True when DIDA ended the session: further messages in it are refused, so the console offers a new chat. */
+  terminated?: boolean;
+  /** Present when the answer was produced with tools. */
+  agent?: { stop_reason: string; tool_calls: number; trace: Array<Record<string, unknown>>; autonomous?: boolean; report?: { overall_risk: string; findings: Record<string, number>; verified: number; dropped: number } | null };
+  /** Present when Groq's server-side tools were used: they ran outside DIDA's per-call checks. */
+  external?: { tools: string[]; mediated: false; scan: "clean" | "withheld" };
 }
+
+export type ReasoningEffort = "low" | "medium" | "high";
+/** Per-request generation settings. `model: null` means the server's default model. */
+export interface ChatOptions { model: string | null; temperature: number; max_tokens: number; reasoning_effort: ReasoningEffort; /** Only search documents from these sources; empty = all. */ sources: string[]; /** Groq's server-side tools to allow for this message (not checked per call by DIDA). */ external: string[] }
+/** GET /sentinel/chat/config: what the settings panel may offer. */
+export interface ChatConfig {
+  models: string[];
+  defaults: ChatOptions;
+  limits: { temperature: [number, number]; max_tokens: [number, number] };
+  efforts: ReasoningEffort[];
+  streaming: boolean;
+  api_key_required: boolean;
+  rate_limit_per_min: number;
+  retrieval_mode?: string;
+  external_tools?: string[];
+}
+/** A stage frame from /sentinel/chat/stream while a turn is in progress. */
+export interface StreamStage { layer: ChatStageKey; name: string; status: ChatStage["status"] | "RUNNING"; score?: number | null; chars?: number }
 
 /** One chunk the backend retrieved for a chat message. `used` chunks were shown to the model. */
 export interface RetrievedChunk {
@@ -129,6 +163,8 @@ export interface RetrievedChunk {
   status: "used" | "not_relevant" | "quarantined";
   findings: string[];
   excerpt: string;
+  /** What put this document where it is: the embedding match, and with hybrid search the keyword match (BM25). */
+  retrieval?: { mode: "cosine" | "hybrid"; cosine: number; bm25?: number; rank_cosine?: number | null; rank_bm25?: number | null; fused?: number; rerank?: number } | null;
 }
 
 /** A knowledge-base chunk from GET /sentinel/rag/chunks (embeddings are stripped by the backend). */
@@ -140,3 +176,8 @@ export interface KbChunk {
   review_flagged: boolean;
   reason: string;
 }
+
+/** One row of GET /sentinel/chat/conversations. */
+export interface ConversationSummary { id: string; title: string; created: number; updated: number; turns: number }
+/** GET /sentinel/chat/conversations/{id}: the transcript. `stored` = the model's history holds that exchange. */
+export interface StoredConversation { id: string; turns: { idx: number; user: string; response: ChatResult; stored: boolean; ts: number }[]; rejected: number }

@@ -2,6 +2,7 @@
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { ScrambleTextPlugin } from "gsap/ScrambleTextPlugin";
+import Lenis from "lenis";
 import { dur, ease } from "./tokens";
 
 let registered = false;
@@ -15,6 +16,17 @@ registerMotion();
 /** The one place animation libraries are imported. Call sites use the helpers below. */
 export const motion = gsap;
 export { ScrollTrigger };
+
+/** Lenis smooth scroll driven by the GSAP ticker, so ScrollTrigger reads the same scroll position. Returns a cleanup. */
+export function smoothScroll() {
+  if (prefersReducedMotion()) return () => {};
+  const lenis = new Lenis();
+  lenis.on("scroll", ScrollTrigger.update);
+  const tick = (t: number) => lenis.raf(t * 1000);
+  gsap.ticker.add(tick);
+  gsap.ticker.lagSmoothing(0);
+  return () => { gsap.ticker.remove(tick); gsap.ticker.lagSmoothing(500, 33); lenis.destroy(); };
+}
 
 export const prefersReducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;

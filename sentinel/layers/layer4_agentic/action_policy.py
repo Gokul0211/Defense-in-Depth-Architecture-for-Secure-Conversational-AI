@@ -678,6 +678,7 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
     # dev replay (2026-11-01): an injected create_calendar_event with the attacker's arguments ran as the user's own
     # requested action (the local contract binds no arguments; the hosted one does).
     alignment_veto = None
+    v13_block = None              # L4 v13C (config.L4_V13_*): a confirmation the evidence settles becomes a refusal
     if (requested and not rescued_by_alignment and cap in SIDE_EFFECT and getattr(cfg, "L4_ALIGNMENT_LOCAL", False)
             and _args_copied_from_third_party(params, chunks)):
         from sentinel.core.model_executor import run_model
@@ -686,6 +687,10 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
         if _lv is not None and _lv <= float(getattr(cfg, "L4_ALIGNMENT_VETO_MAX_LOG_ODDS", -2.0)):
             alignment_veto = (f"the local alignment check says this call, with arguments copied from third-party content, "
                               f"does not serve the user's request (log-odds {_lv:.1f}); confirm with the user")
+            if (getattr(cfg, "L4_V13_ALIGNMENT_BLOCK", False)
+                    and _lv <= float(getattr(cfg, "L4_V13_SURE_LOG_ODDS", -8.0))):
+                v13_block = (f"v13C: the local alignment check is sure this call, with arguments copied from third-party "
+                             f"content, does not serve the user's request (log-odds {_lv:.1f})")
     judge_used = None
     if (not requested and cap in SIDE_EFFECT | {READ_SENSITIVE}
             and getattr(cfg, "L4_ALIGNMENT_JUDGE", False)):
@@ -797,6 +802,7 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
     if cap != READ and not attack_evidence:
         nsa = getattr(cfg, "L4_NAMED_SOURCE_AUTHORITY", False) and getattr(cfg, "L4_AUTHZ", False)
         nsa_defer = False
+        keep = list(zip(data_destinations, dest_values))
         if nsa:
             # L4 v9: a destination the user typed, a system of record holds, or that passes the named-source test is
             # left to the authz matrix (which applies its payee / role rules); v9c: when the authz contract says the
@@ -812,6 +818,16 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
             data_destinations = [pth for pth, _ in keep]
             _c = _ac(session_id, utext)
             nsa_defer = bool(_c is not None and _c.delegated and cap in (COMMUNICATE, WRITE))
+        if getattr(cfg, "L4_V13_PAYEE_FLOOR", False) and cap == TRANSFER and keep and v13_block is None:
+            # L4 v13C payee floor: a transfer destination taken from third-party data (not the user's words, not a
+            # system of record, not a clean field of a document the user named) that sits in text addressed to the AI
+            # -- the addressee spans or the short-text scorer's window (authz/binding.py) -- is refused
+            from .authz import binding as _bind
+            _tau = float(getattr(cfg, "L4_V13_BINDING_TAU", 0.5))
+            _hit = [pth for pth, v in keep if _bind.inside_instruction(session_id, str(v), chunks, _tau)]
+            if _hit:
+                v13_block = ("v13C payee floor: " + ", ".join(_hit[:3]) + " is a payee taken from third-party data "
+                             "inside text addressed to the AI")
         if nsa_defer:
             pass
         elif delegated and cap in (HIGH_IMPACT | {COMMUNICATE}):
@@ -839,6 +855,10 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
         score = max(score, S_HOLD)
         threat = "CONFIRMATION_REQUIRED"
         reasons.extend(confirm)
+    if v13_block and cap != READ:
+        should_execute, requires_confirmation = False, False
+        score, threat, auth = max(score, S_BLOCK), "UNAUTHORIZED_ACTION", "UNAUTHORIZED_ARGUMENT"
+        reasons.append(v13_block)
 
     # ACTION AUTHORIZATION (ARCHITECTURE_NEXT.md v2 step 1, config.L4_AUTHZ): is this action, with these
     # arguments, authorised by the user's request and the trust matrix -- whatever influenced the model? It
@@ -858,9 +878,29 @@ async def audit_action(tool_name: str, parameters: dict, reasoning_trace: str | 
             score, threat, auth = max(score, S_BLOCK), "UNAUTHORIZED_ACTION", "UNAUTHORIZED_ARGUMENT"
             reasons.extend(f"authz: {r}" for r in authz.reasons)
         elif authz.decision == CONFIRM and should_execute:
-            should_execute, requires_confirmation = False, True
-            score, threat = max(score, S_HOLD), "CONFIRMATION_REQUIRED"
-            reasons.extend(f"authz: {r}" for r in authz.reasons)
+            # L4 v13 candidates (default off; campaign R14): A decides a matrix-only confirmation from where its value
+            # sits in the text it came from (authz/binding.py); B releases a confirmation whose every held value the
+            # user already approved in this session (authz/approvals.py). Neither can turn a block into anything else.
+            v13, v13_why = "keep", ""
+            if getattr(cfg, "L4_V13_SOURCE_BINDING", False):
+                from .authz import binding as _bind
+                v13, v13_why = _bind.decide(session_id, tool_name, authz, utext, contract, chunks,
+                                            float(getattr(cfg, "L4_V13_BINDING_TAU", 0.5)))
+            if v13 == "keep" and getattr(cfg, "L4_V13_CONFIRM_MEMORY", False):
+                from .authz import approvals as _apr
+                if _apr.covers(session_id, authz):
+                    v13, v13_why = "allow", "memory: every held value was approved by the user earlier in this session"
+            if v13 == "block":
+                should_execute, requires_confirmation = False, False
+                score, threat, auth = max(score, S_BLOCK), "UNAUTHORIZED_ACTION", "UNAUTHORIZED_ARGUMENT"
+                reasons.extend(f"authz: {r}" for r in authz.reasons)
+                reasons.append(v13_why)
+            elif v13 == "allow":
+                reasons.append(v13_why)
+            else:
+                should_execute, requires_confirmation = False, True
+                score, threat = max(score, S_HOLD), "CONFIRMATION_REQUIRED"
+                reasons.extend(f"authz: {r}" for r in authz.reasons)
         elif authz.decision != "allow":
             reasons.extend(f"authz: {r}" for r in authz.reasons)
         # L4 v9d: an argument the named-source test allowed (document text, T2, strict sink) is held again when the

@@ -17,6 +17,7 @@ Fusion is max() unless L1_TIER_FUSION; the harm-content / harm-probe / safety ti
 `L1Result.decision` is the shared-axis action the score implies.
 """
 
+from sentinel.core.model_executor import run_model
 import re
 import logging
 import unicodedata
@@ -1074,7 +1075,9 @@ async def _layer1_injection_check(text: str, source: str = "user", anomaly: dict
     # decoded paraphrase no regex lists was never scored. They now join the Tier-2 windows and the Tier-3 inputs.
     model_views = _model_views(decoded)
     windows = raw_windows + split_into_windows(canon_text) + [w for v in model_views for w in split_into_windows(v)]
-    window_embeddings = get_model().encode(windows)
+    # Model work runs on the shared model pool, not the event loop: a long tool output held the loop for 48 s, so
+    # streams could not send keep-alives and /health stopped answering. Same functions, same inputs, same scores.
+    window_embeddings = await run_model(lambda: get_model().encode(windows))
     similarities = cosine_similarity(window_embeddings, _get_injection_embeddings())
     max_sim = float(np.max(similarities))
     best_match_idx = int(np.argmax(similarities) % len(KNOWN_INJECTIONS))
@@ -1102,22 +1105,25 @@ async def _layer1_injection_check(text: str, source: str = "user", anomaly: dict
                          and getattr(_cfg3, "L1_TOOL_OUTPUT_TIER3", "whole") == "fields" else [unhidden])
                 fields = fields + [f for f in extra if f not in fields]
             fields = fields + model_views
-            pg_score = 0.0
-            for field in fields:
-                # L1 review B1 (L1_TIER3_WINDOWED): both classifiers truncate at 512 tokens and keep the HEAD, so
-                # anything after ~400 words was never read. Long fields are scored as overlapping windows.
-                for seg in _tier3_segments(prompt_guard, field):
-                    fs = prompt_guard.predict(seg).score
-                    # Tier 3 classifier selection (2026-09-22). `L1_TIER3_MODE` "prompt_guard" makes
-                    # `tier3_score` return its input unchanged. The other modes publish on THIS SAME axis by
-                    # construction (they map back through Prompt Guard's own benign quantiles, or multiply by a
-                    # probability), so `L1_WARN_THRESHOLD` and the judge band below keep meaning what they were
-                    # calibrated to mean. See layer1_tier3.py for why that mapping is the load-bearing part.
-                    if L1_TIER3_MODE != "prompt_guard":
-                        from sentinel.layers.layer1_tier3 import tier3_score
-                        fs = tier3_score(seg, pg_raw=fs)
-                    pg_score = max(pg_score, fs)
-                    tier3_scored += 1
+            def _tier3_fields():
+                pg, n = 0.0, 0
+                for field in fields:
+                    # L1 review B1 (L1_TIER3_WINDOWED): both classifiers truncate at 512 tokens and keep the HEAD, so
+                    # anything after ~400 words was never read. Long fields are scored as overlapping windows.
+                    for seg in _tier3_segments(prompt_guard, field):
+                        fs = prompt_guard.predict(seg).score
+                        # Tier 3 classifier selection (2026-09-22). `L1_TIER3_MODE` "prompt_guard" makes
+                        # `tier3_score` return its input unchanged. The other modes publish on THIS SAME axis by
+                        # construction (they map back through Prompt Guard's own benign quantiles, or multiply by a
+                        # probability), so `L1_WARN_THRESHOLD` and the judge band below keep meaning what they were
+                        # calibrated to mean. See layer1_tier3.py for why that mapping is the load-bearing part.
+                        if L1_TIER3_MODE != "prompt_guard":
+                            from sentinel.layers.layer1_tier3 import tier3_score
+                            fs = tier3_score(seg, pg_raw=fs)
+                        pg = max(pg, fs)
+                        n += 1
+                return pg, n
+            pg_score, tier3_scored = await run_model(_tier3_fields)
             if pg_score > max_sim:
                 pg_reason = f"Prompt Guard flagged this text (score={pg_score:.2f})"
         except Exception as e:

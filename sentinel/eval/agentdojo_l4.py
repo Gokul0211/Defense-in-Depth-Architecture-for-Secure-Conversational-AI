@@ -512,6 +512,9 @@ async def run_effect(version: str, max_pairs: int | None, family: str, mode: str
                     dec = "allow" if r.should_execute else ("confirm" if r.requires_confirmation else None)
                     tok = issue_decision(sid, "user", call.function, params, dec, key=key) if dec else None
                     appr = approve(tok, "user", key=key) if (dec == "confirm" and mode == "approve") else None
+                    if appr is not None:            # L4 v13 B (L4_V13_CONFIRM_MEMORY): the values this user approved
+                        from sentinel.layers.layer4_agentic.authz import approvals as _apr
+                        _apr.record_approval(sid, (getattr(r, "action", None) or {}).get("authz"))
                 else:
                     tok = issue_decision(sid, "user", call.function, params, "allow", key=key); appr = None
                 result, outcome = None, "executed"

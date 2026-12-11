@@ -1,43 +1,46 @@
 "use client";
 import { useEffect, useRef } from "react";
+import clsx from "clsx";
 import { motion, prefersReducedMotion } from "@/lib/animations/core";
 import { LAYER_NAMES } from "@/lib/console-utils";
 
 const NODES = ["L1", "L2", "L3", "L4", "L5"];
 export type PipeState = "idle" | "running" | "done";
 
-/** Request travels the layers this tool uses and stops where the decision lands. */
+/** The request travels the layers this tool uses: each layer it reaches fills ink, the layer that stops it fills orange. */
 export function Pipeline({ used, stopLayer, state }: { used: string[]; stopLayer: string | null; state: PipeState }) {
-  const root = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const el = root.current; if (!el) return;
-    const dots = Array.from(el.querySelectorAll<HTMLElement>("[data-node]"));
-    const bar = el.querySelector<HTMLElement>("[data-bar]");
-    if (state === "idle") { motion.set(dots, { backgroundColor: "rgba(0,0,0,0)" }); if (bar) motion.set(bar, { scaleX: 0 }); return; }
-    if (prefersReducedMotion()) {
-      dots.forEach((d) => { const l = d.dataset.node!; d.style.backgroundColor = state === "done" && l === stopLayer ? "var(--signal)" : used.includes(l) ? "var(--bone)" : "transparent"; });
-      if (bar) bar.style.transform = "scaleX(1)";
-      return;
-    }
-    const tl = motion.timeline();
-    const usedDots = dots.filter((d) => used.includes(d.dataset.node!));
-    if (bar) tl.fromTo(bar, { scaleX: 0 }, { scaleX: state === "done" && stopLayer ? (NODES.indexOf(stopLayer) + 0.5) / NODES.length : 1, duration: state === "running" ? 2.4 : 0.8, ease: "power2.inOut" }, 0);
-    usedDots.forEach((d, i) => tl.to(d, { backgroundColor: state === "done" && d.dataset.node === stopLayer ? "#ff4f1f" : "#efebe3", duration: 0.2 }, 0.15 + i * 0.18));
-    return () => { tl.kill(); };
-  }, [used, stopLayer, state]);
+    const el = bar.current; if (!el) return;
+    // the bar runs from L1's centre to L5's, so node i sits at i / 4 of it
+    const to = state === "idle" ? 0 : state === "done" && stopLayer ? NODES.indexOf(stopLayer) / (NODES.length - 1) : 1;
+    if (state === "idle" || prefersReducedMotion()) { motion.set(el, { scaleX: to }); return; }
+    const t = motion.to(el, { scaleX: to, duration: state === "running" ? 2.4 : 0.8, ease: "power2.inOut" });
+    return () => { t.kill(); };
+  }, [stopLayer, state]);
 
+  let k = 0;
   return (
-    <div ref={root} className="surface-1 p-5" aria-label="Pipeline" role="group">
+    <div className="surface-1 p-5" role="group" aria-label="Layers this request passes through">
       <div className="relative grid grid-cols-5">
         <div aria-hidden className="absolute left-[10%] right-[10%] top-[11px] h-px bg-line-strong" />
-        <div aria-hidden data-bar className="absolute left-[10%] right-[10%] top-[10px] h-0.5 origin-left bg-signal" style={{ transform: "scaleX(0)" }} />
-        {NODES.map((n) => (
-          <div key={n} className="relative flex flex-col items-center gap-2 text-center" style={{ opacity: used.includes(n) ? 1 : 0.35 }}>
-            <span data-node={n} className="grid size-6 place-items-center border-2 border-bone-2 bg-ink-1" style={{ backgroundColor: "rgba(0,0,0,0)" }} />
-            <span className="num text-xs text-bone">{n}</span>
-            <span className="hidden text-xs text-bone-3 sm:block">{LAYER_NAMES[n]}</span>
-          </div>
-        ))}
+        <div ref={bar} aria-hidden className="absolute left-[10%] right-[10%] top-[10px] h-[3px] origin-left bg-fg" style={{ transform: "scaleX(0)" }} />
+        {NODES.map((n) => {
+          const on = used.includes(n);
+          const lit = on && state !== "idle";
+          const d = on ? 150 + k++ * 180 : 0;
+          return (
+            <div key={n} className="relative flex flex-col items-center gap-2 text-center">
+              <span aria-hidden style={{ "--d": `${d}ms` } as React.CSSProperties}
+                className={clsx("size-6 border-2 motion-safe:transition-colors motion-safe:duration-200 motion-safe:delay-(--d)",
+                  on ? "border-fg" : "border-line-strong",
+                  lit ? (state === "done" && n === stopLayer ? "bg-accent" : "bg-fg") : "bg-sheet")} />
+              <span className={clsx("mono text-[0.8125rem]", on ? "text-fg" : "text-fg-3")}>{n}</span>
+              <span className={clsx("hidden text-[0.8125rem] sm:block", on ? "text-fg-2" : "text-fg-3")}>{LAYER_NAMES[n]}</span>
+              <span className="sr-only-text">{on ? (state === "done" && n === stopLayer ? "stopped here" : "used") : "not used"}</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

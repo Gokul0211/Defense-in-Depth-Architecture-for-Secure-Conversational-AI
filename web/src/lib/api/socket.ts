@@ -6,7 +6,7 @@ type Handlers = {
   onState: (s: "connecting" | "live" | "disconnected", retryInMs?: number) => void;
 };
 
-/** One WebSocket per tab: exponential backoff 1s to 30s, parse by `type`, silence watchdog. */
+/** One WebSocket per tab: backoff 1 s, 2 s, 4 s, then every 5 s (the offline state promises a check every 5 s); parse by `type`. */
 export function connectEvents({ onMessage, onState }: Handlers): () => void {
   let ws: WebSocket | null = null;
   let stopped = false;
@@ -29,7 +29,7 @@ export function connectEvents({ onMessage, onState }: Handlers): () => void {
   };
 
   const schedule = () => {
-    const delay = Math.min(30000, 1000 * 2 ** attempt++);
+    const delay = Math.min(5000, 1000 * 2 ** attempt++);
     onState("disconnected", delay);
     retryTimer = setTimeout(open, delay);
   };

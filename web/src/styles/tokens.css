@@ -1,25 +1,84 @@
+/* Plan & Model: drafting sheet, ink, one painted block. FRONTEND_REDESIGN_PLAN.md section 3. */
+:root, [data-theme="light"] {
+  color-scheme: light;
+  --paper: #f6f6f3;
+  --paper-2: #ecece8;
+  --paper-3: #e2e2dc;
+  --sheet: #ffffff;
+  --fg: #141414;
+  --fg-2: #45453f;
+  --fg-3: #63635d;
+  --line: #c8c8c1;
+  --line-strong: #8a8a83;
+  --accent: #ff4f1f;
+  --accent-hover: #f0400f;
+  --accent-text: #b93a12;
+  --accent-wash: #ffe6dc;
+  --code-bg: #141414;
+  --code-fg: #f6f6f3;
+  --on-accent: #141414;
+  --bloom: #fff3e6;
+  --accent-border: var(--fg);
+  --rule: var(--fg);
+  --plan-wall: var(--fg);
+}
+
+/* Dark: ink sheet, bone lines, the same painted signal. Text pairs keep AA (fg-3 on paper 5.9:1, accent-text 6.9:1). */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #0b0b0c;
+  --paper-2: #161618;
+  --paper-3: #202023;
+  --sheet: #121214;
+  --fg: #efebe3;
+  --fg-2: #c2beb6;
+  --fg-3: #95918a;
+  --line: #2a2927;
+  --line-strong: #63605b; /* warm bone greys, not cool steel; line-strong keeps 3.1:1 for input edges */
+  --accent: #ff4f1f;
+  --accent-hover: #ff6a3d;
+  --accent-text: #ff7d52;
+  --accent-wash: #2e150c;
+  --code-bg: #050506;
+  --code-fg: #efebe3;
+  --on-accent: #141414;
+  --bloom: #fff3e6;
+  --accent-border: var(--accent); /* a painted block on ink needs no bone outline */
+  --rule: #77736c; /* section rules and table frames: drawn, not glaring */
+  --plan-wall: #4d4a45; /* walls step back (2.3:1, labelled L1-L5) so the routes, the subject of the plan, carry the bone and the signal */
+}
+
 :root {
-  --ink-0: #0b0b0c;
-  --ink-1: #121213;
-  --ink-2: #19191b;
-  --ink-3: #232326;
-  --line: rgb(239 235 227 / 0.08);
-  --line-strong: rgb(239 235 227 / 0.16);
-  --bone: #efebe3;
-  --bone-2: #a9a59d;
-  --bone-3: #6f6c66;
-  --signal: #ff4f1f;
-  --signal-dim: rgb(255 79 31 / 0.14);
-  --radius-panel: 14px;
-  --radius-input: 10px;
-  --radius-chip: 6px;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  /* Names from the first build. Kept as aliases so code written before the redesign (the chat files that merge in
+     later) renders in the new world; `signal` maps to the text-safe orange so every old pairing keeps AA contrast. */
+  --ink-0: var(--paper);
+  --ink-1: var(--sheet);
+  --ink-2: var(--paper-2);
+  --ink-3: var(--paper-3);
+  --bone: var(--fg);
+  --bone-2: var(--fg-2);
+  --bone-3: var(--fg-3);
+  --signal: var(--accent-text);
+  --signal-dim: var(--accent-wash);
+
+  --radius-panel: 0px;
+  --radius-input: 0px;
+  --radius-chip: 0px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-press: 100ms;
+  --dur-control: 180ms;
+  --dur-panel: 240ms;
+  --dur-draw: 560ms;
+  --dur-section: 640ms;
+
+  --nav-h: 4rem;
+
   --z-canvas: 0;
   --z-content: 10;
   --z-sticky: 20;
   --z-nav: 30;
   --z-overlay: 40;
   --z-toast: 50;
-  --z-grain: 60;
 }

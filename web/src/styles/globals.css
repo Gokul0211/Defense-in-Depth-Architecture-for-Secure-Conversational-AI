@@ -1,93 +1,187 @@
 @import "tailwindcss";
 @import "./tokens.css";
 
+/* The scroll-driven sequences run only where there is room and motion is welcome; everything else gets static frames. */
+@custom-variant js (&:where([data-js] *));
+@custom-variant seq {
+  @media (min-width: 1024px) and (min-height: 700px) and (prefers-reduced-motion: no-preference) {
+    &:where([data-js] *) { @slot; }
+  }
+}
+
 @theme inline {
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-paper-3: var(--paper-3);
+  --color-sheet: var(--sheet);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-accent-text: var(--accent-text);
+  --color-accent-wash: var(--accent-wash);
+  --color-code: var(--code-bg);
+  --color-code-fg: var(--code-fg);
+  --color-on-accent: var(--on-accent);
+  --color-accent-border: var(--accent-border);
+  --color-rule: var(--rule);
+  /* aliases from the first build (see tokens.css) */
   --color-ink-0: var(--ink-0);
   --color-ink-1: var(--ink-1);
   --color-ink-2: var(--ink-2);
   --color-ink-3: var(--ink-3);
-  --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
   --color-bone: var(--bone);
   --color-bone-2: var(--bone-2);
   --color-bone-3: var(--bone-3);
   --color-signal: var(--signal);
   --color-signal-dim: var(--signal-dim);
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-sans: var(--font-mona), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-atkinson-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-html { color-scheme: dark; background: var(--ink-0); }
+html { background: var(--paper); scrollbar-color: var(--line-strong) var(--paper); scroll-padding-top: calc(var(--nav-h) + 1rem); scrollbar-gutter: stable; } /* focus and anchors clear the sticky nav (WCAG 2.4.11) */
 body {
-  background: var(--ink-0);
-  color: var(--bone);
+  background: transparent; /* the contour field (fixed, z -1) shows through; html keeps the paper colour */
+  color: var(--fg);
   font-family: var(--font-sans);
-  font-size: 1rem;
-  line-height: 1.6;
+  font-size: 1.0625rem;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overflow-x: clip;
+  caret-color: var(--accent-text);
 }
-::selection { background: var(--signal); color: var(--ink-0); }
+::selection { background: var(--fg); color: var(--paper); }
+::placeholder { color: var(--fg-3); opacity: 1; }
 
-h1, h2, h3 { text-wrap: balance; font-weight: 600; }
+h1, h2, h3, h4 { text-wrap: balance; font-weight: 600; }
 p { text-wrap: pretty; }
-.num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+a { text-underline-offset: 0.2em; text-decoration-thickness: 1px; }
+hr { border: 0; border-top: 1px solid var(--line); }
 
-.display { font-weight: 600; letter-spacing: -0.035em; line-height: 1.02; font-size: clamp(2.75rem, 5.2vw, 4.75rem); }
-.h2 { font-weight: 600; letter-spacing: -0.025em; line-height: 1.08; font-size: clamp(2rem, 3.4vw, 3rem); }
-.measure { max-inline-size: 62ch; }
+/* Data, codes and measurements only; never as a "technical" costume. */
+.num, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
-.container-x { max-width: 1360px; margin-inline: auto; padding-inline: 1.25rem; }
-@media (min-width: 768px) { .container-x { padding-inline: 2rem; } }
+/* Titles letter in expanded widths, the way drawing titles do. */
+.display {
+  font-size: clamp(2.5rem, 1.2rem + 2.2vw, 3.375rem); line-height: 1.04; font-weight: 620;
+  letter-spacing: -0.012em; font-variation-settings: "wdth" 118;
+}
+.h2 {
+  font-size: clamp(1.75rem, 1.3rem + 1.2vw, 2.5rem); line-height: 1.1; font-weight: 600;
+  letter-spacing: -0.006em; font-variation-settings: "wdth" 112.5;
+}
+.h3 { font-size: 1.375rem; line-height: 1.25; font-weight: 600; }
+.lead { font-size: 1.25rem; line-height: 1.5; color: var(--fg-2); }
+@layer components { .lead { max-width: 58ch; } } /* layered, so a max-w-* utility on the element still wins */
+.wide { font-variation-settings: "wdth" 118; }
+.measure { max-inline-size: 66ch; }
+
+.container-x { max-width: 1360px; margin-inline: auto; padding-inline: clamp(16px, 4vw, 56px); }
+.section { padding-block: clamp(4.5rem, 3rem + 5vw, 8rem); }
 
 :where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
-  outline: 2px solid var(--signal);
+  outline: 2px solid var(--fg);
   outline-offset: 2px;
 }
 
 .skip-link {
   position: fixed; left: 1rem; top: 1rem; z-index: 70;
   transform: translateY(-200%);
-  background: var(--signal); color: var(--ink-0);
-  padding: .5rem 1rem; border-radius: 999px; font-weight: 600;
+  background: var(--fg); color: var(--paper);
+  padding: .625rem 1rem; font-weight: 600;
 }
 .skip-link:focus { transform: none; }
 
 .sr-only-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-.grain {
-  position: fixed; inset: 0; pointer-events: none; z-index: var(--z-grain); opacity: .035;
+/* Flat surfaces: a drawing has no elevation, only lines and fills. */
+.surface-1 { background: var(--sheet); border: 1px solid var(--line); }
+.surface-2 { background: var(--paper-2); border: 1px solid var(--line); }
+
+/* Dark only, after the old ink site: a faint print grain over the page, and lit sheets catch a hairline of light on
+   their top edge so panels read as layers on the ink instead of flat holes in it. */
+[data-theme="dark"] body::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 60; opacity: .035;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
 }
+[data-theme="dark"] :is(.bg-sheet, .surface-1, .surface-2) { box-shadow: inset 0 1px 0 rgb(239 235 227 / .06); }
 
-.surface-1 { background: var(--ink-1); border-radius: var(--radius-panel); box-shadow: inset 0 1px 0 rgb(239 235 227 / .06); }
-.surface-2 { background: var(--ink-2); border-radius: var(--radius-panel); box-shadow: inset 0 1px 0 rgb(239 235 227 / .06); }
+/* 45-degree hatching: "screened by this layer" regions in drawings. */
+.hatch { background-image: repeating-linear-gradient(135deg, var(--line-strong) 0 1px, transparent 1px 6px); }
 
-.glass { background: rgb(18 18 19 / .72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
-@media (prefers-reduced-transparency: reduce) { .glass { background: rgb(18 18 19 / .95); backdrop-filter: none; -webkit-backdrop-filter: none; } }
+.link-arrow svg { transition: transform var(--dur-control) var(--ease-out); }
+@media (hover: hover) and (pointer: fine) { .link-arrow:hover svg { transform: translateX(3px); } }
 
-.spotlight { position: relative; isolation: isolate; }
-.spotlight::before {
-  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
-  background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 50%), rgb(255 79 31 / .55), transparent 70%);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor; mask-composite: exclude;
-  opacity: var(--spot, 0); transition: opacity .26s var(--ease-out);
+/* Links in content: a resting hairline underline that firms up on hover, so a link is never colour alone (WCAG 1.4.1). */
+.text-link {
+  text-decoration-line: underline; text-decoration-thickness: 1px; text-underline-offset: 0.22em;
+  text-decoration-color: color-mix(in oklab, currentColor 45%, transparent);
+  transition: text-decoration-color var(--dur-control) var(--ease-out);
 }
-.spotlight:hover, .spotlight:focus-within { --spot: 1; }
+@media (hover: hover) and (pointer: fine) { .text-link:hover { text-decoration-color: currentColor; } }
 
-.link-arrow svg { transition: transform .26s var(--ease-out); }
-.link-arrow:hover svg { transform: translateX(4px); }
+/* Navigation links: no resting underline; one draws in from the left on hover and marks the current page. */
+.nav-link {
+  background-image: linear-gradient(currentColor, currentColor);
+  background-size: 0% 1px; background-position: 0 100%; background-repeat: no-repeat;
+  transition: background-size var(--dur-control) var(--ease-out);
+}
+.nav-link[aria-current="page"], [aria-current="page"] > .nav-link { background-size: 100% 1px; }
+@media (hover: hover) and (pointer: fine) { .nav-link:hover, a:hover > .nav-link { background-size: 100% 1px; } }
+
+/* Phone baseline: no grey tap flash (every control has its own :active), no landscape font inflation, no double-tap
+   wait on controls, no long-press selection of control labels, and no iOS zoom into small inputs. */
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+a, button, [role="button"], summary, label { touch-action: manipulation; }
+button, [role="button"] { -webkit-user-select: none; user-select: none; }
+@media (pointer: coarse) { input, textarea, select { font-size: max(16px, 1em); } }
+
+/* Console: the section strip draws in when a row is selected; new event rows arrive with a short fade. */
+@keyframes ss-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes ss-stop { from { opacity: 0; } }
+@keyframes row-in { from { opacity: 0; transform: translateY(-4px); } }
+.ss-draw { stroke-dasharray: 1; animation: ss-draw 320ms var(--ease-out) both; }
+.ss-stop { animation: ss-stop 160ms var(--ease-out) 280ms both; }
+.row-in { animation: row-in 160ms var(--ease-out) both; }
+
+/* Console inspector below 1280 px: a drawer from the right edge, a sheet from the bottom under 768 px. Transitions, so
+   a close halfway through an open reverses from where it is. Exit runs where display/overlay transitions exist. */
+dialog.drawer { translate: 100% 0; transition: translate var(--dur-panel) var(--ease-out), display var(--dur-panel) allow-discrete, overlay var(--dur-panel) allow-discrete; }
+dialog.drawer[open] { translate: 0 0; }
+@starting-style { dialog.drawer[open] { translate: 100% 0; } }
+dialog.drawer::backdrop { background: rgb(20 20 20 / 0.2); opacity: 0; transition: opacity var(--dur-panel) var(--ease-out), display var(--dur-panel) allow-discrete, overlay var(--dur-panel) allow-discrete; }
+dialog.drawer[open]::backdrop { opacity: 1; }
+@starting-style { dialog.drawer[open]::backdrop { opacity: 0; } }
+@media (max-width: 767px) {
+  dialog.drawer { translate: 0 100%; }
+  dialog.drawer[open] { translate: 0 0; }
+  @starting-style { dialog.drawer[open] { translate: 0 100%; } }
+}
+
+/* Entrances that play once (hooks/useRevealOnce). Parts hide only while a script runs ([data-js] + "wait") or once the
+   hook has armed them; "in" runs each transition after the part's own --d. If the hook never runs (a script error),
+   the 4 s fail-safe shows everything drawn. */
+.rv-draw { stroke-dasharray: 1; transition: stroke-dashoffset var(--dur-draw) var(--ease-out) var(--d, 0ms); }
+.rv-fade { transition: opacity 300ms var(--ease-out) var(--d, 0ms); }
+.rv-rise { transform-box: fill-box; transform-origin: 50% 100%; transition: scale 400ms var(--ease-out) var(--d, 0ms); }
+.rv-pop { transition: opacity 300ms var(--ease-out) var(--d, 0ms), scale 300ms var(--ease-out) var(--d, 0ms); }
+.rv-grow { transform-box: fill-box; transform-origin: 0 50%; transition: scale var(--dur-draw) var(--ease-out) var(--d, 0ms); }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) :is(.rv-draw, .rv-fade, .rv-rise, .rv-pop, .rv-grow) { transition: none; }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) .rv-draw { stroke-dashoffset: 1; }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) .rv-fade { opacity: 0; }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) .rv-rise { scale: 1 0; }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) .rv-pop { opacity: 0; scale: 0.3; }
+:is([data-js] [data-reveal="wait"], [data-reveal="armed"]) .rv-grow { scale: 0 1; }
+[data-js] [data-reveal="wait"] :is(.rv-draw, .rv-fade, .rv-rise, .rv-pop, .rv-grow) { animation: rv-failsafe 1ms 4s both; }
+@keyframes rv-failsafe { to { stroke-dashoffset: 0; opacity: 1; scale: 1; } }
+
+.pane-scroll { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
-}
-
-.pane-scroll { scrollbar-width: thin; scrollbar-color: var(--ink-3) transparent; }
-
-/* Initial hidden state for reveal targets. Reduced motion and no-JS users see everything. */
-@media (prefers-reduced-motion: no-preference) {
-  [data-reveal] { opacity: 0; }
-  [data-reveal-children] > * { opacity: 0; }
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  [data-reveal] * { transition-delay: 0s !important; }
 }

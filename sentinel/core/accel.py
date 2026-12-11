@@ -128,7 +128,7 @@ def peak(dev: str | None = None) -> int:
 #   shape buckets  pad sequence lengths to 64, 96, 128, 192, 256, ... (powers of two and 1.5x them) and batch sizes to
 #                  powers of two, so a run meets a few shapes instead of one per input
 #   recycling      a resumable loop saves its progress and exits with RECYCLE_EXIT when the driver memory passes a limit;
-#                  parth_gpu_run.py starts it again at once in a fresh process
+#                  the caller's runner starts it again at once in a fresh process
 RECYCLE_EXIT = 75
 
 

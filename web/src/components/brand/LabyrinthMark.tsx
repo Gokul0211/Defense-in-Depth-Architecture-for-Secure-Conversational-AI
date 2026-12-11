@@ -14,7 +14,7 @@ export const LabyrinthMark = forwardRef<SVGSVGElement, { className?: string; tit
     return (
       <svg ref={ref} viewBox="0 0 200 200" className={className} role={decorative ? undefined : "img"} aria-label={decorative ? undefined : title} aria-hidden={decorative ? true : undefined} fill="none">
         {!decorative && <title>{title}</title>}
-        <g strokeWidth={9} strokeLinejoin="miter" strokeLinecap="butt" stroke="#EFEBE3">
+        <g strokeWidth={9} strokeLinejoin="miter" strokeLinecap="butt" stroke="currentColor">
           {WALL_PATHS.map((w, i) => (
             <path key={i} className={`wall wall-${i}`} d={w.d} pathLength={100} strokeDasharray={w.dash} strokeDashoffset={w.off} />
           ))}

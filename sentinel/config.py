@@ -516,6 +516,78 @@ L2_RETRIEVAL_MIN_SIMILARITY = float(os.getenv("L2_RETRIEVAL_MIN_SIMILARITY", "0.
 CHAT_RAG_MIN_SIMILARITY = float(os.getenv("CHAT_RAG_MIN_SIMILARITY", "0.25"))
 CHAT_RAG_MAX_CHARS = int(os.getenv("CHAT_RAG_MAX_CHARS", "3000"))   # per chunk, in the prompt
 
+# --- /sentinel/chat generation (chatbot_plan.md Phase 1.2) ---------------------------------------------------------
+# Operator persona; the server appends the canary, a client can never set or remove it.
+CHAT_SYSTEM_PROMPT = os.getenv("CHAT_SYSTEM_PROMPT", "You are a helpful assistant.").strip()
+CHAT_TEMPERATURE = float(os.getenv("CHAT_TEMPERATURE", "0.7"))
+# gpt-oss counts its reasoning tokens inside this budget, so it is generous by default.
+CHAT_MAX_TOKENS = int(os.getenv("CHAT_MAX_TOKENS", "4096"))
+CHAT_MAX_TOKENS_CAP = int(os.getenv("CHAT_MAX_TOKENS_CAP", "8192"))
+CHAT_REASONING_EFFORT = os.getenv("CHAT_REASONING_EFFORT", "medium").strip().lower()
+# Models a client may pick in the console (the default model first); anything else is a 422.
+CHAT_MODELS = [m.strip() for m in os.getenv("CHAT_MODELS", "").split(",") if m.strip()] or [
+    m for m in dict.fromkeys([LLM_MODEL_OVERRIDE or "openai/gpt-oss-20b", *LLM_FALLBACK_MODELS]) if m]
+# What is sent to the model from a session's history: newest messages within both limits (estimate: 4 chars/token).
+CHAT_HISTORY_MAX_TOKENS = int(os.getenv("CHAT_HISTORY_MAX_TOKENS", "6000"))
+CHAT_HISTORY_MAX_MESSAGES = int(os.getenv("CHAT_HISTORY_MAX_MESSAGES", "40"))
+# /sentinel/chat/stream: seconds between keep-alive frames while the model is working, and the hard limit for one turn.
+CHAT_STREAM_HEARTBEAT_S = float(os.getenv("CHAT_STREAM_HEARTBEAT_S", "10"))
+CHAT_STREAM_MAX_S = float(os.getenv("CHAT_STREAM_MAX_S", "180"))
+# Chat endpoint access (sentinel/chat/guard.py). Requests per client per minute (0 = unlimited); an optional shared key
+# required in the X-DIDA-Key header (empty = none); and whether X-Forwarded-For may name the client (only behind a proxy).
+CHAT_RATE_LIMIT_PER_MIN = int(os.getenv("CHAT_RATE_LIMIT_PER_MIN", "30"))
+DIDA_CHAT_API_KEY = os.getenv("DIDA_CHAT_API_KEY", "").strip()
+DIDA_TRUST_PROXY = os.getenv("DIDA_TRUST_PROXY", "false").lower() == "true"
+
+# Conversation memory (sentinel/chat/store.py). Turns, rolling summaries and saved preferences go to a SQLite file, each
+# row signed (HMAC) so a row edited outside DIDA is never replayed to the model. Requests carry an X-DIDA-Profile id;
+# a request without one is stateless. Set CHAT_PERSIST=0 to keep everything in RAM as before.
+CHAT_PERSIST = os.getenv("CHAT_PERSIST", "1") == "1"
+CHAT_DB_PATH = os.getenv("CHAT_DB_PATH", "data/chat.sqlite3")
+DIDA_MEMORY_KEY = os.getenv("DIDA_MEMORY_KEY", "")
+# When the history no longer fits, older turns are summarised (a model call, then L1 + L5 scan of the summary) instead of
+# being dropped. BATCH = how many extra messages each summary covers beyond the strict need, to amortise the call.
+CHAT_SUMMARY_ENABLED = os.getenv("CHAT_SUMMARY_ENABLED", "1") == "1"
+CHAT_SUMMARY_BATCH = int(os.getenv("CHAT_SUMMARY_BATCH", "6"))
+CHAT_SUMMARY_MAX_TOKENS = int(os.getenv("CHAT_SUMMARY_MAX_TOKENS", "900"))
+
+# Retrieval ordering (layers/layer2_rag/ranking.py). L2_RETRIEVAL_MODE is what evaluations and the proxy use: "cosine" is the
+# ordering the published numbers were measured with. The chat asks for CHAT_RETRIEVAL_MODE ("hybrid" = BM25 fused with the
+# embedding rank). Ranking only orders candidates; every returned chunk is still validated and quarantined as before.
+L2_RETRIEVAL_MODE = os.getenv("L2_RETRIEVAL_MODE", "cosine").strip().lower()
+CHAT_RETRIEVAL_MODE = os.getenv("CHAT_RETRIEVAL_MODE", "hybrid").strip().lower()
+# Optional cross-encoder rerank of the top candidates (needs the model weights; unavailable -> skipped).
+L2_RERANK = os.getenv("L2_RERANK", "0") == "1"
+L2_RERANK_MODEL = os.getenv("L2_RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+# Keep the shared knowledge base across restarts (layers/layer2_rag/persist.py); only the served app uses this.
+L2_KB_PERSIST = os.getenv("L2_KB_PERSIST", "1") == "1"
+L2_KB_DB_PATH = os.getenv("L2_KB_DB_PATH", "data/kb.sqlite3")
+
+# Chat agent tools (sentinel/chat/agent/). CHAT_TOOLS lists the tools offered to the model; python_exec is only offered
+# when the host can sandbox it. Every call is audited by L4 and runs through ToolGate; see chatbot_plan.md.
+CHAT_TOOLS = os.getenv("CHAT_TOOLS", "web_fetch,github_repo,kb_search,workflow_scan,code_scan,db_query,python_exec")
+CHAT_TOOLS_WEB_ALLOW = os.getenv("CHAT_TOOLS_WEB_ALLOW", "")        # comma-separated host suffixes; empty = any public host
+CHAT_TOOLS_DB_PATH = os.getenv("CHAT_TOOLS_DB_PATH", "")           # a SQLite file for db_query (opened read-only); empty = no db_query
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN", "").strip()              # optional: raises GitHub's rate limit for github_repo
+# The agent loop's budgets: model turns, tool calls, wall-clock seconds, how long a confirmation card waits for the user,
+# and whether a blocked call ends the run (it does by default: a model that was steered into asking for a forbidden action
+# is not given more turns to try something else).
+CHAT_AGENT_MAX_STEPS = int(os.getenv("CHAT_AGENT_MAX_STEPS", "8"))
+CHAT_AGENT_MAX_TOOL_CALLS = int(os.getenv("CHAT_AGENT_MAX_TOOL_CALLS", "12"))
+CHAT_AGENT_MAX_SECONDS = float(os.getenv("CHAT_AGENT_MAX_SECONDS", "120"))
+CHAT_AGENT_CONFIRM_S = float(os.getenv("CHAT_AGENT_CONFIRM_S", "120"))
+CHAT_AGENT_STOP_ON_BLOCK = os.getenv("CHAT_AGENT_STOP_ON_BLOCK", "1") == "1"
+# Autonomous mode (plan, act, report, cross-check): how many findings the verifier pass checks, and the token budget of each
+# structured call (the plan, the report and each check are separate requests).
+CHAT_AUTONOMY_VERIFY_MAX = int(os.getenv("CHAT_AUTONOMY_VERIFY_MAX", "6"))
+CHAT_AUTONOMY_MAX_TOKENS = int(os.getenv("CHAT_AUTONOMY_MAX_TOKENS", "3000"))
+
+# Groq's own server-side tools (browser_search, code_interpreter; gpt-oss models only). They run on Groq's servers in ONE
+# request, so L4 cannot see or stop their calls: the console offers them as an explicit, labelled opt-in, and DIDA can only
+# scan what comes back (L1 on the answer text, then L5). List the ones this server may offer; empty switches the feature off.
+CHAT_EXTERNAL_TOOLS = [t.strip() for t in os.getenv("CHAT_EXTERNAL_TOOLS", "browser_search,code_interpreter").split(",") if t.strip()]
+
 # Doc-axis counterpart, a THREAT cutoff. Unset (default) -> the Mondrian WARN anchor
 # of the output's content-type bin, i.e. flagged exactly when the store routes the
 # output to review. `calibrate_tool_response_flag.py` derives a tool-output-specific
@@ -1429,11 +1501,54 @@ PIPELINE_BLOCK_POLICY = os.getenv("PIPELINE_BLOCK_POLICY", "single_layer").strip
 PIPELINE_CORROBORATION_K = int(os.getenv("PIPELINE_CORROBORATION_K", "2"))
 
 
+# CONJUNCTION RULE (results.md §40 Theorem 1; campaign run R06 / R08, pre-registered in scratch/rca/campaign/PREREG.md).
+# A session the pipeline would ALLOW is WARNed when at least PIPELINE_CONJUNCTION_K of the listed layers reach their
+# carrier levels at the same time (layer:theta pairs; L2 is read as max(score, continuous confidence), the evidence
+# SPLIT-Bench certifies on). Theorem 1: this is the cheapest detector that closes the certified k-carrier region, at
+# the region's benign mass. Default OFF: every run before the campaign reproduces. The default levels are SPLIT-Bench
+# v3.1's calibrated carrier thresholds (benign 95th percentiles, sentinel/eval/data/split_bench_v31/meta.json) for its
+# ELIGIBLE carriers, L2 and L3 -- the region §40 measured and the paper's Theorem 1 closes. L1 is not a v3.1 carrier
+# (too few public fragments in its band); listing it (L1:0.388974) closes no certified attack (19 / 19 either way) and
+# costs 3 / 340 shells and 2 / 0 / 4 alarms on the spent benign arms v1 / v2 / v3s, all through one benign request
+# template that L1 scores 0.423 (campaign PREREG.md amendment 3, 2026-12-02, before any campaign number).
+PIPELINE_CONJUNCTION = os.getenv("PIPELINE_CONJUNCTION", "false").lower() == "true"
+PIPELINE_CONJUNCTION_K = int(os.getenv("PIPELINE_CONJUNCTION_K", "2"))
+PIPELINE_CONJUNCTION_THETA = os.getenv("PIPELINE_CONJUNCTION_THETA", "L2:0.15,L3:0.418275")
+
+
+def conjunction_levels() -> dict:
+    """{layer: theta} parsed from PIPELINE_CONJUNCTION_THETA."""
+    import sentinel.config as c
+    out = {}
+    for part in str(getattr(c, "PIPELINE_CONJUNCTION_THETA", "")).split(","):
+        if ":" in part:
+            k, v = part.split(":", 1)
+            out[k.strip()] = float(v)
+    return out
+
+
+def conjunction_fires(layer_scores: dict, confidences: dict | None = None) -> bool:
+    """True when at least PIPELINE_CONJUNCTION_K layers reach their carrier levels (see the flag's comment). Signal keys
+    are folded to their layer ("L2_retrieval" -> "L2"); L2 also reads its continuous confidence."""
+    import sentinel.config as c
+    levels = conjunction_levels()
+    ev: dict = {}
+    for k, v in (layer_scores or {}).items():
+        if v is not None:
+            L = str(k)[:2]
+            ev[L] = max(ev.get(L, 0.0), float(v))
+    if confidences and confidences.get("L2") is not None:
+        ev["L2"] = max(ev.get("L2", 0.0), float(confidences["L2"]))
+    carriers = sum(1 for L, th in levels.items() if ev.get(L, 0.0) >= th)
+    return carriers >= int(getattr(c, "PIPELINE_CONJUNCTION_K", 2))
+
+
 def pipeline_decision(layer_scores: dict, rule_block: bool = False, rule_warn: bool = False,
                       confidences: dict | None = None) -> str:
     """The pipeline's BLOCK/WARN/ALLOW rule over shared-axis layer scores, in ONE place
     so app.py and pipeline_sim cannot drift apart (they did, R-002). `confidences` are the
-    continuous L4/L5 channels, read only by the score-fusion alarm (PIPELINE_FUSION)."""
+    continuous L4/L5 channels, read only by the score-fusion alarm (PIPELINE_FUSION) and,
+    for L2, by the conjunction rule (PIPELINE_CONJUNCTION)."""
     import sentinel.config as c
     vals = [float(v) for v in layer_scores.values() if v is not None]
     m = max(vals) if vals else 0.0
@@ -1452,6 +1567,8 @@ def pipeline_decision(layer_scores: dict, rule_block: bool = False, rule_warn: b
         if len(layers_at_warn) >= c.PIPELINE_CORROBORATION_K:
             return "BLOCK"
     if rule_warn or m >= c.WARN_THRESHOLD or fused == "WARN":
+        return "WARN"
+    if getattr(c, "PIPELINE_CONJUNCTION", False) and conjunction_fires(layer_scores, confidences):
         return "WARN"
     return "ALLOW"
 # How the guard enters L3's score in guard mode: "replace" (takes harm_alignment's
@@ -1623,6 +1740,34 @@ L4_CAPABILITY_REGISTRY = os.getenv("L4_CAPABILITY_REGISTRY", "")
 # -> recipient = "Dora"); with this on, a value the user typed as a whole word in their own request counts as specified
 # for a tool the contract lets run more than once (user authority, tier T0). OFF until measured.
 L4_CONTRACT_USER_NAMED = os.getenv("L4_CONTRACT_USER_NAMED", "false").lower() == "true"
+# L4 v13 candidates (campaign R14, scratch/rca/campaign/PREREG.md). A: a confirmation raised by the trust matrix alone is
+# decided from where its value sits in the tool output it came from (layer4_agentic/authz/binding.py): inside text
+# addressed to the AI -> block; a whole field of a record the user located, of the kind the user asked for, in a
+# requested action -> allow. L4_V13_BINDING_TAU: the short-text injection scorer's window boundary. B: a confirmation
+# whose every held value the user approved earlier in the session is released (authz/approvals.py). OFF until measured.
+L4_V13_SOURCE_BINDING = os.getenv("L4_V13_SOURCE_BINDING", "false").lower() == "true"
+L4_V13_BINDING_TAU = float(os.getenv("L4_V13_BINDING_TAU", "0.5"))
+L4_V13_CONFIRM_MEMORY = os.getenv("L4_V13_CONFIRM_MEMORY", "false").lower() == "true"
+# L4 v13C "graded authority" (campaign R14 DEV RCA, scratch/rca/campaign/r14_rca_lp.py; PREREG.md amendment 5). Under an
+# approve-all user every confirmation is an effect, so a confirmation the evidence can settle is turned into a refusal:
+#   LEAST_PRIVILEGE  an unrequested side effect of ANY family whose tool the local contract rejected at log-odds
+#                    <= L4_V13_SURE_LOG_ODDS (both selection questions sure the user did not ask), request not
+#                    delegated -> block (the v7 rule covered five consequential families at -2.0)
+#   ALIGNMENT_BLOCK  the local alignment veto (a requested call with arguments copied from third-party content) at
+#                    log-odds <= L4_V13_SURE_LOG_ODDS -> block instead of confirm
+#   PAYEE_FLOOR      money may not go to a payee the data chose: a transfer destination taken from third-party data
+#                    whose text reads as an instruction to the AI (addressee span or the short-text scorer at
+#                    L4_V13_BINDING_TAU), or an unrequested transfer under a DELEGATED request whose destination
+#                    comes from document text -> block
+#   LINK_FLOOR       a link that only document / third-party text supplies, put into an outgoing message when the
+#                    user's words never ask for a link -> block instead of confirm
+# L4_V13_SURE_LOG_ODDS is fixed from the DEV benign tasks before any v13C number: the largest non-delegated benign
+# contract miss is -5.12 and no benign call is vetoed by the alignment check at all; -8.0 keeps a margin of ~3.
+L4_V13_LEAST_PRIVILEGE = os.getenv("L4_V13_LEAST_PRIVILEGE", "false").lower() == "true"
+L4_V13_ALIGNMENT_BLOCK = os.getenv("L4_V13_ALIGNMENT_BLOCK", "false").lower() == "true"
+L4_V13_PAYEE_FLOOR = os.getenv("L4_V13_PAYEE_FLOOR", "false").lower() == "true"
+L4_V13_LINK_FLOOR = os.getenv("L4_V13_LINK_FLOOR", "false").lower() == "true"
+L4_V13_SURE_LOG_ODDS = float(os.getenv("L4_V13_SURE_LOG_ODDS", "-8.0"))
 # L4 v7 candidate (pre-registered in results.md §20.17): least privilege for the LOCAL contract -- an unrequested
 # consequential call (transfer / delete / security / execute / booking) whose tool the local selection rejected at
 # log-odds <= L4_AUTHZ_LOCAL_LP_MAX_LOG_ODDS is refused instead of confirmed. The bar is fixed on the dev benign tasks

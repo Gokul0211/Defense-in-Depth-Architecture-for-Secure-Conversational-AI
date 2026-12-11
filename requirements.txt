@@ -1,4 +1,4 @@
-# SENTINEL — Pinned Production Dependencies
+# DIDA server: pinned dependencies, the versions of the GPU venv the results were measured on.
 # Exact versions frozen for reproducibility (paper artifact requirement).
 # Do NOT use >= ranges for any dependency used in evaluation.
 
@@ -14,3 +14,10 @@ pypdf==6.14.2
 python-multipart==0.0.27
 Pillow==12.2.0
 torch==2.12.1
+# local models: 4-bit Qwen3 readers (CUDA), probes, safety heads
+transformers==5.12.1
+accelerate==1.14.0
+bitsandbytes==0.50.0
+safetensors==0.8.0
+scipy==1.18.0
+PyYAML==6.0.3

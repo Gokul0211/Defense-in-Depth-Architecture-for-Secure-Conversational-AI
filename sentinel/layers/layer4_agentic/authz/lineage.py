@@ -327,6 +327,9 @@ def reset(session_id: str | None = None) -> None:
             _SESSIONS.clear()
         else:
             _SESSIONS.pop(session_id, None)
+    # L4 v13 B: a session's approvals live and die with its lineage (harnesses reuse session ids across configurations)
+    from . import approvals as _apr
+    _apr.reset(session_id)
 
 
 def _to_plain(obj):

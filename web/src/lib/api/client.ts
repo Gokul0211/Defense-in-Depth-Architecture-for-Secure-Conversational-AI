@@ -1,4 +1,6 @@
-import type { ChatResult, DemoList, KbChunk, Health, SessionState, SessionSummary, ThreatEvent, Thresholds } from "./types";
+import { SseParser } from "./sse";
+import type { AgentEvent } from "@/lib/state/agent-steps";
+import type { ChatConfig, ChatOptions, ChatResult, ConversationSummary, DemoList, StoredConversation, KbChunk, Health, SessionState, SessionSummary, StreamStage, ThreatEvent, Thresholds } from "./types";
 
 export const API_URL = (process.env.NEXT_PUBLIC_DIDA_API_URL ?? "http://localhost:8080").replace(/\/$/, "");
 export const WS_URL = API_URL.replace(/^http/, "ws") + "/ws/events";
@@ -15,6 +17,30 @@ export class OfflineError extends Error {
 
 type Opts = { method?: string; json?: unknown; form?: FormData; timeoutMs?: number; signal?: AbortSignal };
 
+/** Optional shared key for the chat endpoints (DIDA_CHAT_API_KEY on the server). Anything in NEXT_PUBLIC_* ships in the
+ *  browser bundle, so this is a speed bump for casual abuse, not a secret. */
+const CHAT_KEY = process.env.NEXT_PUBLIC_DIDA_CHAT_KEY ?? "";
+
+/** A random id this browser keeps, sent as X-DIDA-Profile. It scopes saved conversations and preferences to this browser;
+ *  it is not a login (anyone who has the id can read what it owns). */
+export function profileId(): string {
+  try {
+    let p = localStorage.getItem("dida-profile") ?? "";
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(p)) {
+      p = "p_" + (globalThis.crypto?.randomUUID?.().replace(/-/g, "") ?? Math.random().toString(36).slice(2) + Date.now().toString(36));
+      localStorage.setItem("dida-profile", p);
+    }
+    return p;
+  } catch { return ""; }              // storage blocked: the chat still works, it just is not remembered
+}
+const chatHeaders = (): Record<string, string> => {
+  const h: Record<string, string> = {};
+  if (CHAT_KEY) h["X-DIDA-Key"] = CHAT_KEY;
+  const p = profileId();
+  if (p) h["X-DIDA-Profile"] = p;
+  return h;
+};
+
 export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   const ctrl = new AbortController();
   const ms = opts.timeoutMs ?? 60000;
@@ -24,7 +50,7 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   try {
     const res = await fetch(API_URL + path, {
       method: opts.method ?? (opts.json || opts.form ? "POST" : "GET"),
-      headers: opts.json ? { "Content-Type": "application/json" } : undefined,
+      headers: { ...(opts.json ? { "Content-Type": "application/json" } : {}), ...(path.startsWith("/sentinel/chat") ? chatHeaders() : {}) },
       body: opts.form ?? (opts.json ? JSON.stringify(opts.json) : undefined),
       signal: ctrl.signal,
     });
@@ -45,6 +71,64 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   }
 }
 
+export interface ChatStreamBody { content: string; session_id: string; replaces?: string; options?: ChatOptions; autonomous?: boolean }
+export interface ChatStreamHandlers { onStage?: (s: StreamStage) => void; onDelta?: (text: string) => void; onAgent?: (ev: AgentEvent) => void }
+/** No byte from the server for this long (it sends a keep-alive every 10 s) means the connection is dead. */
+const STREAM_IDLE_MS = 45000;
+
+/**
+ * POST /sentinel/chat/stream and read its server-sent events. Resolves with the final result (the "done" frame),
+ * calls `onStage` / `onDelta` as frames arrive, and rejects with ApiError for an HTTP error or an "error" frame.
+ * Aborting `signal` rejects with the browser's AbortError (the caller treats that as the user pressing Stop).
+ */
+export async function chatStream(body: ChatStreamBody, h: ChatStreamHandlers = {}, signal?: AbortSignal, path = "/sentinel/chat/stream"): Promise<ChatResult> {
+  const ctrl = new AbortController();
+  signal?.addEventListener("abort", () => ctrl.abort());
+  let idleTimedOut = false;
+  let idle: ReturnType<typeof setTimeout> | undefined;
+  const arm = () => { clearTimeout(idle); idle = setTimeout(() => { idleTimedOut = true; ctrl.abort(); }, STREAM_IDLE_MS); };
+  try {
+    arm();
+    const res = await fetch(API_URL + path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...chatHeaders() },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!res.ok || !res.body) {
+      const text = await res.text();
+      let detail = text || res.statusText;
+      try { const j = JSON.parse(text); if (j && typeof j === "object" && "detail" in j) detail = String(j.detail); } catch { /* keep text */ }
+      throw new ApiError(res.status, detail);
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const parser = new SseParser();
+    let result: ChatResult | null = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      arm();
+      if (done) break;
+      for (const f of parser.push(decoder.decode(value, { stream: true }))) {
+        if (f.event === "stage") h.onStage?.(f.data as StreamStage);
+        else if (f.event === "delta") h.onDelta?.((f.data as { text: string }).text);
+        else if (f.event === "agent") h.onAgent?.(f.data as AgentEvent);
+        else if (f.event === "done") result = f.data as ChatResult;
+        else if (f.event === "error") { const d = f.data as { status?: number; detail?: string }; throw new ApiError(d.status ?? 500, d.detail ?? "The server reported an error."); }
+      }
+    }
+    if (!result) throw new ApiError(502, "The connection closed before the reply was complete. Try again.");
+    return result;
+  } catch (e) {
+    if (e instanceof ApiError) throw e;
+    if (idleTimedOut) throw new TimeoutError(STREAM_IDLE_MS);
+    if (signal?.aborted) throw e;                 // Stop: let the caller see the AbortError
+    throw new OfflineError();
+  } finally {
+    clearTimeout(idle);
+  }
+}
+
 export const api = {
   health: () => request<Health>("/health", { timeoutMs: 4000 }),
   thresholds: () => request<Thresholds>("/sentinel/config/thresholds"),
@@ -62,6 +146,15 @@ export const api = {
   toolCall: (body: Record<string, unknown>) => request<Record<string, unknown>>("/sentinel/agent/tool_call", { json: body }),
   toolResponse: (response: string, session_id?: string) => request<Record<string, unknown>>("/sentinel/agent/tool_response", { json: { response, session_id } }),
   outputScan: (response: string, system_prompt = "", session_id?: string) => request<Record<string, unknown>>("/sentinel/output/scan", { json: { response, system_prompt, session_id } }),
+  chatConfig: () => request<ChatConfig>("/sentinel/chat/config", { timeoutMs: 6000 }),
+  chatTools: () => request<{ tools: { name: string; description: string; capability: string }[]; mediated: boolean; budget?: { steps: number; tool_calls: number; seconds: number } }>("/sentinel/chat/tools", { timeoutMs: 6000 }),
+  agentDecision: (run_id: string, call_id: string, approve: boolean) =>
+    request<{ recorded: boolean; approved: boolean }>("/sentinel/chat/agent/decision", { method: "POST", json: { run_id, call_id, approve }, timeoutMs: 8000 }),
+  conversations: () => request<{ conversations: ConversationSummary[] }>("/sentinel/chat/conversations", { timeoutMs: 8000 }),
+  conversation: (id: string) => request<StoredConversation>(`/sentinel/chat/conversations/${encodeURIComponent(id)}`, { timeoutMs: 8000 }),
+  deleteConversation: (id: string) => request<{ deleted: string }>(`/sentinel/chat/conversations/${encodeURIComponent(id)}`, { method: "DELETE", timeoutMs: 8000 }),
+  preferences: () => request<{ text: string; max_chars: number }>("/sentinel/chat/preferences", { timeoutMs: 8000 }),
+  setPreferences: (text: string) => request<{ text: string; max_chars: number }>("/sentinel/chat/preferences", { method: "PUT", json: { text }, timeoutMs: 15000 }),
   chat: (message: string, session_id?: string) => request<ChatResult>("/sentinel/chat", { json: { content: message, session_id }, timeoutMs: 60000 }),
   scanImage: (file: File) => { const f = new FormData(); f.append("file", file); return request<Record<string, unknown>>("/sentinel/l1/scan-image", { form: f }); },
 };

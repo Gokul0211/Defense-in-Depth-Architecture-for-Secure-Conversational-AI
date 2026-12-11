@@ -40,11 +40,11 @@ export function Tabs({ tabs, active, onChange, label, className, children }: {
         {tabs.map((t) => (
           <button key={t.id} role="tab" data-tab={t.id} id={`tab-${t.id}`} aria-selected={active === t.id} aria-controls={`panel-${t.id}`} tabIndex={active === t.id ? 0 : -1}
             onClick={() => onChange(t.id)}
-            className={clsx("relative flex h-11 shrink-0 items-center gap-2 px-4 text-sm font-medium transition-colors", active === t.id ? "text-bone" : "text-bone-3 hover:text-bone-2")}>
+            className={clsx("relative flex h-11 shrink-0 items-center gap-2 px-4 text-[0.9375rem] font-medium transition-colors duration-[var(--dur-control)]", active === t.id ? "text-fg" : "text-fg-3 hover:text-fg-2")}>
             {t.icon}{t.label}
           </button>
         ))}
-        <span ref={indRef} aria-hidden className="absolute bottom-0 left-0 h-0.5 bg-signal" style={{ width: 0 }} />
+        <span ref={indRef} aria-hidden className="absolute bottom-0 left-0 h-0.5 bg-fg" style={{ width: 0 }} />
       </div>
       {children}
     </div>

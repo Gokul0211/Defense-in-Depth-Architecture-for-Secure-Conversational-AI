@@ -178,6 +178,11 @@ class LocalJudge:
         return self.tok(s, add_special_tokens=False)["input_ids"]
 
     def _hook(self, layer, output):
+        if getattr(self, "_capture_off", False):
+            # the campaign's live agent generates with THIS model (sentinel/eval/agent_models.py, shared mode): a
+            # token-by-token decode must not copy a hidden state to the CPU on every forward. Off only inside
+            # `generation_mode()`; every read keeps capturing.
+            return
         h = output[0] if isinstance(output, tuple) else output
         self._captured[layer] = h[0, getattr(self, "_last", -1)].detach().float().cpu().numpy()
         span = getattr(self, "_pool_span", None)
@@ -451,6 +456,21 @@ class LocalJudge:
         self.calls += 1
         self._mem_note()
         return res
+
+    def generation_mode(self):
+        """Context manager: the probe-capture hooks do nothing inside it (see _hook). For callers that decode many tokens
+        with this model and read no probe meanwhile (the campaign's shared-model agent). Re-entrant safe."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _cm():
+            prev = getattr(self, "_capture_off", False)
+            self._capture_off = True
+            try:
+                yield self
+            finally:
+                self._capture_off = prev
+        return _cm()
 
     def generate(self, system: str, user: str, max_new_tokens: int = 600) -> str:
         """Greedy chat completion with the same local model (L4's local intent contract, authz/contract.py). The

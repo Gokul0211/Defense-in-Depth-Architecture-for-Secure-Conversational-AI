@@ -30,8 +30,8 @@ function pointAt(r: number, s: number): V2 {
   return [-r, -r + s];
 }
 
-/** One wall: a thick open ring (miter joins) extruded upward, with a single opening. */
-export function buildWallGeometry(k: number, height = WALL_HEIGHT): THREE.BufferGeometry {
+/** One wall's footprint: a thick open ring (miter joins) with a single opening, in the XY plane (logo y up). */
+export function buildWallShape(k: number): THREE.Shape {
   const r = wallRadius(k);
   const per = r * (4 + Math.PI);
   const gapStart = OPENINGS[k] * per - GAP / 2;
@@ -76,8 +76,12 @@ export function buildWallGeometry(k: number, height = WALL_HEIGHT): THREE.Buffer
   for (let i = 1; i < left.length; i++) shape.lineTo(left[i][0] * SCALE, left[i][1] * SCALE);
   for (let i = right.length - 1; i >= 0; i--) shape.lineTo(right[i][0] * SCALE, right[i][1] * SCALE);
   shape.closePath();
+  return shape;
+}
 
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: height, bevelEnabled: false, curveSegments: 1, steps: 1 });
+/** One wall: its footprint extruded upward. */
+export function buildWallGeometry(k: number, height = WALL_HEIGHT): THREE.BufferGeometry {
+  const geo = new THREE.ExtrudeGeometry(buildWallShape(k), { depth: height, bevelEnabled: false, curveSegments: 1, steps: 1 });
   // shape lives in XY (y up in logo space); stand it on the floor: logo y -> world -z, extrusion -> +y
   geo.rotateX(-Math.PI / 2);
   geo.computeVertexNormals();

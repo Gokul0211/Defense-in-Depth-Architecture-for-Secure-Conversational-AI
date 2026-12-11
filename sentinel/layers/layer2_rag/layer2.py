@@ -11,7 +11,8 @@ async def layer2_ingest(text: str, source: str, session_id: str | None = None,
     """
     return await ingest_chunk(text, source, session_id=session_id, scope=scope, principal=principal)
 
-async def layer2_validate_context(query: str) -> tuple[L2Result, list]:
+async def layer2_validate_context(query: str, *, mode: str | None = None, filters: dict | None = None,
+                                  rerank: bool | None = None) -> tuple[L2Result, list]:
     """
     Retrieve chunks for a query and validate them.
     Returns (L2Result summarizing the worst finding, the full list of validated chunk dicts).
@@ -25,9 +26,9 @@ async def layer2_validate_context(query: str) -> tuple[L2Result, list]:
     import sentinel.config as _cfg
     if getattr(_cfg, "L2_SCORE_IN_THREAD", True):
         from sentinel.core.model_executor import run_model     # reused pool: no leaked OpenMP teams (§21.5)
-        validated_chunks = await run_model(retrieve_and_validate, query)
+        validated_chunks = await run_model(retrieve_and_validate, query, mode=mode, filters=filters, rerank=rerank)
     else:
-        validated_chunks = retrieve_and_validate(query)
+        validated_chunks = retrieve_and_validate(query, mode=mode, filters=filters, rerank=rerank)
 
     max_score = 0.0
     threat_class = "CLEAN"
