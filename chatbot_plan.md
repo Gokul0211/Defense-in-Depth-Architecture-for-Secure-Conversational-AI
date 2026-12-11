@@ -113,6 +113,7 @@ These are what the paper claims; no feature may trade them away.
 - [x] 7.2 Budgets (steps, tool calls, wall clock, tokens) and a hard stop on any L4 block or session termination.
 - [x] 7.3 Frontend: live plan/step view, per-step layer verdicts, final report card.
 - [x] 7.4 End-to-end tests: injected tool output is withheld before the model reads it and a second one ends the run; a steered plan stops the run before any tool; a blocked call ends it; L5 still redacts the final report.
+- [x] 7.5 Build requests: the plan marks `deliverable` when the user asked for something to be made; then the code or text written stays the answer and the checked report goes under it. Every code block in a reply can be downloaded as a file (Download next to Copy).
 
 ---
 

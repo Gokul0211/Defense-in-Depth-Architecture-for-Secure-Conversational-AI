@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Markdown } from "./Markdown";
+import { Markdown, downloadName } from "./Markdown";
 
 const html = (text: string) => renderToStaticMarkup(createElement(Markdown, { text }));
 
@@ -49,6 +49,13 @@ describe("Markdown (model output is untrusted)", () => {
     expect(h).toContain("python");
     expect(h).toContain("Copy");
     expect(h).toContain("print(&#x27;hi&#x27;)");
+  });
+
+  it("offers each code block as a file named after its language", () => {
+    expect(html("```html\n<p>x</p>\n```")).toContain('aria-label="Download as index.html"');
+    expect(downloadName("Python")).toBe("code.py");
+    expect(downloadName(null)).toBe("code.txt");
+    expect(downloadName("../../evil")).toBe("code.txt");          // the fence label never becomes part of the name
   });
 
   it("renders tables inside a scroll container", () => {

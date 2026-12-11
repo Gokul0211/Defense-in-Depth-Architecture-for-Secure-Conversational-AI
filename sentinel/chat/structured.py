@@ -60,6 +60,8 @@ class PlanStep(_Closed):
 class Plan(_Closed):
     objective: str = Field(min_length=1, max_length=400)
     steps: list[PlanStep] = Field(min_length=1, max_length=8)
+    deliverable: bool = Field(default=False, description="true when the user asked you to make something (code, a page, a file, "
+                              "a text); false when they asked you to look into or check something.")
 
     @field_validator("steps")
     @classmethod
