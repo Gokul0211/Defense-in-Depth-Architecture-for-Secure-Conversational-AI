@@ -110,3 +110,6 @@ sentinel/eval/data/split_bench_v31_fusion_aware/
 sentinel/eval/data/split_bench_v2_fa/
 sentinel/eval/data/split_bench_v2_fa2/
 sentinel/eval/data/split_bench_s2/progress.json
+
+# major-project report (university submission): kept local, never pushed
+report/

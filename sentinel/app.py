@@ -2163,10 +2163,11 @@ def _hold_unrequested_egress(session_id: str, tool: str, params: dict, history: 
     if host and host in said:
         return verdict
     import sentinel.config as cfg
-    from sentinel.enforce import issue_decision
+    from sentinel.enforce import issue_decision, policy_version
     reason = f"The address {host or '(unreadable)'} is not in anything you wrote, so it needs your approval."
     return {**verdict, "should_execute": False, "requires_confirmation": True, "reason": reason, "threat_class": verdict.get("threat_class", "CLEAN"),
-            "decision_token": issue_decision(session_id, "user", tool, params, "confirm", key=cfg.DIDA_DECISION_KEY.encode()),
+            "decision_token": issue_decision(session_id, "user", tool, params, "confirm", key=cfg.DIDA_DECISION_KEY.encode(),
+                                             policy=policy_version()),   # the gate checks it (I8)
             "confirmation_card": {"tool": tool, "arguments": {"url": str(params.get("url", ""))[:300]}, "held_because": [reason]}}
 
 
