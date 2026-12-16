@@ -113,3 +113,6 @@ sentinel/eval/data/split_bench_s2/progress.json
 
 # major-project report (university submission): kept local, never pushed
 report/
+
+# study guide exports
+study_guide/*.pdf
