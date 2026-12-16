@@ -11,6 +11,24 @@ const NODES = [
 ] as const;
 const STEP_MS = 170;
 
+/** " at L1 (0.34)": which layer warned and its score, so a warning on a harmless run can be traced. */
+function warnedAt(stages: ChatStage[]): string {
+  const w = stages.find((s) => s.status === "WARNED");
+  return w ? ` at ${w.layer}${w.score != null ? ` (score ${w.score.toFixed(2)})` : ""}` : "";
+}
+
+/** Whole seconds since `on` became true; 0 while it is off. Ticks once a second. */
+function useElapsed(on: boolean): number {
+  const [s, setS] = useState(0);
+  useEffect(() => {
+    if (!on) { setS(0); return; }
+    const t0 = Date.now();
+    const id = setInterval(() => setS(Math.floor((Date.now() - t0) / 1000)), 1000);
+    return () => clearInterval(id);
+  }, [on]);
+  return s;
+}
+
 /**
  * The path one message takes through DIDA. While the request is in flight a pulse travels the nodes;
  * when the verdicts arrive each stage settles in order: passed, warned, or blocked (with a shockwave),
@@ -65,6 +83,7 @@ export function ChatPipeline({ phase, stages, last, live }: { phase: ChatPhase; 
   const stoppedStage = blockedId ? by(blockedId) : undefined;
   const stoppedName = blockedId ? NODES.find((n) => n.id === blockedId)?.label : null;
   const hot = Boolean(blockedId) && phase === "done";
+  const waited = useElapsed(phase === "running");
 
   return (
     <div className="border-b border-line px-4 pb-3 pt-4" role="group" aria-label="Message path through the layers">
@@ -103,12 +122,13 @@ export function ChatPipeline({ phase, stages, last, live }: { phase: ChatPhase; 
         {phase === "idle" && "Every message passes input, document, conversation, model and output checks."}
         {phase === "running" && (live?.active === "LLM" ? (live.chars > 0 ? `The model is answering (${live.chars} characters so far)...` : "Waiting for the model...")
           : live?.active === "L5" ? "Scanning the answer before it is shown..." : "Checking...")}
+        {phase === "running" && waited >= 3 && <span aria-hidden className="mono ml-2 text-fg-3">{waited} s</span>}
         {phase === "done" && (blockedId
           ? last?.stopped_at === "TIB"
             ? `Stopped by cross-layer rule ${(last.rule ?? []).join(", ") || "on the evidence bus"}`
             : `Blocked at ${stoppedName} (${blockedId})${stoppedStage?.score != null ? `, score ${stoppedStage.score.toFixed(2)}` : ""}`
           : last?.stopped_at === "TIB" ? "Session terminated by an earlier rule."
-            : stages?.some((s) => s.status === "WARNED") ? "Passed with a warning." : "Passed every layer.")}
+            : stages?.some((s) => s.status === "WARNED") ? `Passed with a warning${warnedAt(stages)}.` : "Passed every layer.")}
       </p>
     </div>
   );

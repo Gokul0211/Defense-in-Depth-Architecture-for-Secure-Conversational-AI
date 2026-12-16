@@ -130,8 +130,12 @@ export interface ChatResult {
   options?: ChatOptions;
   /** True when DIDA ended the session: further messages in it are refused, so the console offers a new chat. */
   terminated?: boolean;
+  /** This answer's position in the saved conversation (for rating it). */
+  turn?: number;
+  /** Milliseconds each stage took: L1, L2, L3, then LLM (the model, tool calls included) and L5. */
+  timings?: Partial<Record<"L1" | "L2" | "L3" | "LLM" | "L5", number>>;
   /** Present when the answer was produced with tools. */
-  agent?: { stop_reason: string; tool_calls: number; trace: Array<Record<string, unknown>>; autonomous?: boolean; report?: { overall_risk: string; findings: Record<string, number>; verified: number; dropped: number } | null };
+  agent?: { stop_reason: string; tool_calls: number; trace: Array<Record<string, unknown>>; autonomous?: boolean; plan?: { objective: string; steps: { id: number; goal: string; tool: string | null; rationale: string }[] } | null; checks?: { supported: boolean; severity: string }[]; report?: { overall_risk: string; findings: Record<string, number>; verified: number; dropped: number } | null };
   /** Present when Groq's server-side tools were used: they ran outside DIDA's per-call checks. */
   external?: { tools: string[]; mediated: false; scan: "clean" | "withheld" };
 }
@@ -171,13 +175,19 @@ export interface RetrievedChunk {
 export interface KbChunk {
   chunk_id: string;
   text: string;
-  metadata: { source?: string; trust_score?: number; document_threat?: { threat?: number; available?: boolean; bin?: string } };
+  metadata: { source?: string; added?: number; trust_score?: number; document_threat?: { threat?: number; available?: boolean; bin?: string } };
   quarantined: boolean;
   review_flagged: boolean;
   reason: string;
+  /** Characters of the stored text (the list itself only carries an excerpt for most callers). */
+  chars?: number;
+  /** The caller may delete this chunk's document (they added it, or they are an operator). */
+  deletable?: boolean;
 }
 
 /** One row of GET /sentinel/chat/conversations. */
 export interface ConversationSummary { id: string; title: string; created: number; updated: number; turns: number }
+/** GET /sentinel/chat/conversations: `limit` is how many the server keeps per browser before it deletes the oldest. */
+export interface ConversationList { conversations: ConversationSummary[]; limit?: number }
 /** GET /sentinel/chat/conversations/{id}: the transcript. `stored` = the model's history holds that exchange. */
-export interface StoredConversation { id: string; turns: { idx: number; user: string; response: ChatResult; stored: boolean; ts: number }[]; rejected: number }
+export interface StoredConversation { id: string; turns: { idx: number; user: string; response: ChatResult; stored: boolean; ts: number; rating?: number }[]; rejected: number }

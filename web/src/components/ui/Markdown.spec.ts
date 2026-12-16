@@ -70,3 +70,15 @@ describe("Markdown (model output is untrusted)", () => {
     expect(() => html("")).not.toThrow();
   });
 });
+
+describe("Markdown line breaks", () => {
+  it("draws <br> in a table cell as a line break, not as text", () => {
+    const out = html("| A | B |\n|---|---|\n| x | one<br>two |");
+    expect(out).toContain("one<br/>two");
+    expect(out).not.toContain("&lt;br");
+  });
+  it("leaves <br> inside code alone", () => {
+    expect(html("```\na<br>b\n```")).toContain("a&lt;br&gt;b");
+    expect(html("use `<br>` here")).toContain("&lt;br&gt;");
+  });
+});

@@ -1431,7 +1431,9 @@ def _persist_turn(session_id: str, profile: str | None, user_text: str, payload:
     if store is None:
         return
     try:
-        store.add_turn(session_id, profile, user_text, str(payload.get("response", "")), in_history, payload)
+        idx = store.add_turn(session_id, profile, user_text, str(payload.get("response", "")), in_history, payload)
+        if idx is not None:
+            payload["turn"] = idx           # after the copy is stored: lets the console rate this answer
     except Exception:
         import logging
         logging.getLogger("dida.chat").exception("could not store a chat turn")
@@ -1457,6 +1459,8 @@ class _ChatTurn:
     profile: str | None = None
     summarised: bool = False
     extra: dict = field(default_factory=dict)      # extra response fields (the agent's trace) merged in before storing
+    timings: dict = field(default_factory=dict)    # milliseconds each stage took: L1, L2, L3, then LLM and L5 once they ran
+    t_ready: float = 0.0                           # monotonic time the input-side layers finished
 
 
 def _chat_system_prompt() -> str:
@@ -1492,12 +1496,17 @@ async def _chat_prepare(user_input: str, session_id: str, replaces: str | None =
 
     # Run L1 + L2 Retrieval + L3
     import sentinel.config as _cfg_r
+    _t = time.monotonic()
     l1_result = await layer1_check(user_input)
+    _t1 = time.monotonic()
     _src = list(getattr(options, "sources", ()) or ())
     l2_retrieval_res = await layer2_validate_context(user_input, mode=_cfg_r.CHAT_RETRIEVAL_MODE,
                                                      filters={"sources": _src} if _src else None)
     l2_retrieval_result, validated_chunks = l2_retrieval_res if isinstance(l2_retrieval_res, tuple) else (l2_retrieval_res, [])
+    _t2 = time.monotonic()
     l3_result = await layer3_check(session_id, user_input)
+    _t3 = time.monotonic()
+    timings_in = {"L1": round((_t1 - _t) * 1000), "L2": round((_t2 - _t1) * 1000), "L3": round((_t3 - _t2) * 1000)}
     _kb_sync()                         # retrieval may have quarantined a chunk that failed re-validation
 
     # Store flagged chunks in session state:
@@ -1638,6 +1647,7 @@ async def _chat_prepare(user_input: str, session_id: str, replaces: str | None =
             "rule": corr_block or None,
             "model": None,
             "terminated": bool(session.terminated),
+            "timings": timings_in,
         }
         _persist_turn(session_id, profile, user_input, blocked_payload, in_history=False)   # transcript only
         return blocked_payload, None
@@ -1645,7 +1655,8 @@ async def _chat_prepare(user_input: str, session_id: str, replaces: str | None =
     return None, _ChatTurn(
         session_id=session_id, session=session, user_input=user_input, system_prompt=_chat_system_prompt(),
         rag_context=rag_context, retrieved_info=retrieved_info, combined_score=combined_score, severity=severity,
-        action=action, reason=reason, chain=chain, stage_in=stage_in, options=options, profile=profile)
+        action=action, reason=reason, chain=chain, stage_in=stage_in, options=options, profile=profile,
+        timings=timings_in, t_ready=time.monotonic())
 
 
 async def _extend_summary(turn: "_ChatTurn", previous: str | None, covered: int, upto: int) -> str | None:
@@ -1873,7 +1884,11 @@ async def _chat_finish(turn: "_ChatTurn", llm: "LLMResult") -> dict:
     """L5 + correlation on the model's answer, then the generation facts (options used, finish reason, usage)."""
     if getattr(turn.options, "external", ()) and llm.model and "agent" not in turn.extra:      # the agent path never sends them
         llm = await _scan_external_answer(turn, llm)
+    t_model_done = time.monotonic()
     payload = await _chat_finish_core(turn, llm)
+    if turn.t_ready:
+        # "LLM" is the model's wait, tool calls and any approval waiting included; "L5" the output scan and rules
+        payload["timings"] = {**turn.timings, "LLM": round((t_model_done - turn.t_ready) * 1000), "L5": round((time.monotonic() - t_model_done) * 1000)}
     payload.update(_turn_meta(turn, llm))
     payload.update(turn.extra)
     payload["terminated"] = bool(turn.session.terminated)
@@ -2054,9 +2069,10 @@ def _need_store(request: Request):
 
 @app.get("/sentinel/chat/conversations", dependencies=[Depends(_chat_guard)])
 async def chat_conversations(request: Request):
-    """This browser's saved conversations, newest first."""
+    """This browser's saved conversations, newest first. `?q=` keeps those whose title or messages contain the text.
+    `limit` is how many the server keeps per browser: past it the oldest are deleted when a new one starts."""
     store, profile = _need_store(request)
-    return {"conversations": store.list_conversations(profile)}
+    return {"conversations": store.list_conversations(profile, request.query_params.get("q", "")), "limit": store.max_convs}
 
 
 @app.get("/sentinel/chat/conversations/{conv_id}", dependencies=[Depends(_chat_guard)])
@@ -2068,6 +2084,44 @@ async def chat_conversation(conv_id: str, request: Request):
         raise HTTPException(status_code=404, detail="No such conversation.")
     turns, bad = store.load_turns(conv_id, profile)
     return {"id": conv_id, "turns": turns, "rejected": bad}
+
+
+@app.put("/sentinel/chat/conversations/{conv_id}", dependencies=[Depends(_chat_guard)])
+async def chat_conversation_rename(conv_id: str, request: Request):
+    """Give a saved conversation a title of the user's own. Body: {"title": str}."""
+    store, profile = _need_store(request)
+    body = await _json_body(request)
+    title = body.get("title")
+    if not isinstance(title, str) or not title.strip():
+        raise HTTPException(status_code=422, detail="'title' must be a non-empty string.")
+    new = store.rename_conversation(conv_id, profile, title)
+    if new is None:
+        raise HTTPException(status_code=404, detail="No such conversation.")
+    return {"id": conv_id, "title": new}
+
+
+@app.get("/sentinel/chat/conversations/{conv_id}/export", dependencies=[Depends(_chat_guard)])
+async def chat_conversation_export(conv_id: str, request: Request):
+    """The saved conversation as a Markdown file."""
+    from fastapi.responses import PlainTextResponse
+    store, profile = _need_store(request)
+    md = store.export_markdown(conv_id, profile) if store.owner(conv_id) == profile else None
+    if md is None:
+        raise HTTPException(status_code=404, detail="No such conversation.")
+    return PlainTextResponse(md, media_type="text/markdown; charset=utf-8")
+
+
+@app.put("/sentinel/chat/conversations/{conv_id}/feedback", dependencies=[Depends(_chat_guard)])
+async def chat_feedback(conv_id: str, request: Request):
+    """Thumbs on one answer. Body: {"turn": int, "rating": 1 | -1 | 0}. Kept with the conversation; no model ever sees it."""
+    store, profile = _need_store(request)
+    body = await _json_body(request)
+    turn, rating = body.get("turn"), body.get("rating")
+    if not isinstance(turn, int) or isinstance(turn, bool) or rating not in (1, -1, 0) or isinstance(rating, bool):
+        raise HTTPException(status_code=422, detail="'turn' must be an integer and 'rating' 1, -1 or 0.")
+    if not store.set_feedback(conv_id, profile, turn, rating):
+        raise HTTPException(status_code=404, detail="No such answer.")
+    return {"turn": turn, "rating": rating}
 
 
 @app.delete("/sentinel/chat/conversations/{conv_id}", dependencies=[Depends(_chat_guard)])
@@ -2113,7 +2167,9 @@ async def chat_preferences_put(request: Request):
 
 _agent_tools_cache: dict | None = None
 _agent_gate = None
-_pending_confirms: dict[tuple[str, str], dict] = {}        # (run_id, call_id) -> {"future", "owner"}
+_pending_confirms: dict[tuple[str, str], dict] = {}        # (run_id, call_id) -> {"future", "owner", "host", "session_id"}
+_approved_hosts: dict[str, set[str]] = {}                  # chat session -> hosts the person said to allow for the rest of that chat
+_APPROVED_HOSTS_MAX = 500                                  # sessions remembered; the oldest is forgotten past this
 
 
 async def _agent_retrieve(query: str, filters: dict | None):
@@ -2160,7 +2216,7 @@ def _hold_unrequested_egress(session_id: str, tool: str, params: dict, history: 
     from urllib.parse import urlsplit
     host = (urlsplit(str(params.get("url", ""))).hostname or "").lower()
     said = " ".join(str(m.get("content", "")) for m in history).lower()
-    if host and host in said:
+    if host and (host in said or host in _approved_hosts.get(session_id, ())):
         return verdict
     import sentinel.config as cfg
     from sentinel.enforce import issue_decision, policy_version
@@ -2168,7 +2224,8 @@ def _hold_unrequested_egress(session_id: str, tool: str, params: dict, history: 
     return {**verdict, "should_execute": False, "requires_confirmation": True, "reason": reason, "threat_class": verdict.get("threat_class", "CLEAN"),
             "decision_token": issue_decision(session_id, "user", tool, params, "confirm", key=cfg.DIDA_DECISION_KEY.encode(),
                                              policy=policy_version()),   # the gate checks it (I8)
-            "confirmation_card": {"tool": tool, "arguments": {"url": str(params.get("url", ""))[:300]}, "held_because": [reason]}}
+            "confirmation_card": {"tool": tool, "arguments": {"url": str(params.get("url", ""))[:300]}, "held_because": [reason],
+                                  **({"remember_host": host} if host else {})}}
 
 
 class _AgentServices:
@@ -2204,7 +2261,9 @@ class _AgentServices:
         import sentinel.config as cfg
         fut = asyncio.get_running_loop().create_future()
         key = (run_id, call_id)
-        _pending_confirms[key] = {"future": fut, "owner": self.owner}
+        host = card.get("remember_host") if isinstance(card, dict) else None
+        _pending_confirms[key] = {"future": fut, "owner": self.owner, "host": host if isinstance(host, str) else None,
+                                  "session_id": self.turn.session_id}
         try:
             return bool(await asyncio.wait_for(fut, timeout=cfg.CHAT_AGENT_CONFIRM_S))
         except (asyncio.TimeoutError, asyncio.CancelledError):
@@ -2301,6 +2360,7 @@ async def _agent_event_stream(user_input: str, session_id: str, replaces: str | 
             task = asyncio.create_task(run())
             deadline = time.monotonic() + cfg.CHAT_AGENT_MAX_SECONDS + cfg.CHAT_AGENT_CONFIRM_S + 60
             done_run = False
+            plan_seen, checks_seen = None, []
             while not done_run:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -2312,6 +2372,10 @@ async def _agent_event_stream(user_input: str, session_id: str, replaces: str | 
                     continue
                 if kind == "agent":
                     run_id = val.get("run_id", run_id)
+                    if val.get("event") == "plan" and isinstance(val.get("plan"), dict):
+                        plan_seen = val["plan"]                  # kept with the stored answer so a reopened chat shows it
+                    elif val.get("event") == "verify":
+                        checks_seen.append({"supported": bool(val.get("supported")), "severity": str(val.get("severity") or "")})
                     yield sse("agent", val)
                 elif kind == "result":
                     done_run = True
@@ -2319,7 +2383,8 @@ async def _agent_event_stream(user_input: str, session_id: str, replaces: str | 
                     raise val
             llm = LLMResult(outcome.text, outcome.model, outcome.finish_reason, outcome.usage)
             turn.extra["agent"] = {"stop_reason": outcome.stop_reason, "tool_calls": outcome.tool_calls, "trace": _trace_for_storage(outcome.trace),
-                                   "autonomous": autonomous, "report": outcome.report}
+                                   "autonomous": autonomous, "report": outcome.report,
+                                   **({"plan": plan_seen, "checks": checks_seen} if autonomous else {})}
         yield sse("stage", {"layer": "L5", "name": "Output", "status": "RUNNING"})
         final = await _chat_finish(turn, llm)
         completed = True
@@ -2372,8 +2437,15 @@ async def chat_agent_decision(request: Request):
         raise HTTPException(status_code=404, detail="Nothing is waiting for that answer (it may have timed out).")
     if pend["owner"] != _owner_id(request):
         raise HTTPException(status_code=403, detail="Only the browser that started this run can answer it.")
+    remembered = None
+    if ok and body.get("remember") is True and pend.get("host"):
+        # "allow this host for the rest of this chat": only the person's own click, only for the host the card named
+        while len(_approved_hosts) >= _APPROVED_HOSTS_MAX and pend["session_id"] not in _approved_hosts:
+            _approved_hosts.pop(next(iter(_approved_hosts)))
+        _approved_hosts.setdefault(pend["session_id"], set()).add(pend["host"])
+        remembered = pend["host"]
     pend["future"].set_result(ok)
-    return {"recorded": True, "approved": ok}
+    return {"recorded": True, "approved": ok, **({"remembered_host": remembered} if remembered else {})}
 
 
 @app.get("/sentinel/chat/tools")
@@ -2397,7 +2469,7 @@ async def rag_ingest(request: Request):
 
     from sentinel.layers.layer2_rag.chunk_store import IngestRefused
     try:
-        result = await layer2_ingest(text, source, principal=_ingest_principal(request))
+        result = await layer2_ingest(text, source, principal=_ingest_principal(request), owner=_owner_key(request))
     except IngestRefused as e:
         raise HTTPException(status_code=e.status, detail=e.reason)
 
@@ -2436,6 +2508,13 @@ def _ingest_principal(request: Request) -> str:
     return f"client:{request.client.host if request.client else 'unknown'}"
 
 
+def _owner_key(request: Request) -> str:
+    """Who owns a document for deletion: the browser's profile id when it sends one (so a shared address or a proxy does
+    not make everyone one owner), else the network address. The ingest QUOTA stays keyed by address."""
+    pid = _profile_id(request)
+    return f"profile:{pid}" if pid else _ingest_principal(request)
+
+
 @app.post("/sentinel/rag/upload", dependencies=[Depends(_kb_sync_after)])
 async def rag_upload_pdf(request: Request, file: UploadFile = File(...), source: str = Form(default="")):
     """
@@ -2464,7 +2543,7 @@ async def rag_upload_pdf(request: Request, file: UploadFile = File(...), source:
         raise HTTPException(status_code=422, detail=f"Could not parse PDF: {e}")
 
     if not full_text.strip():
-        raise HTTPException(status_code=422, detail="PDF appears to have no extractable text")
+        raise HTTPException(status_code=422, detail="This PDF has no text DIDA can read. It is probably a scan or a picture of a page, and there is no OCR here. Export a text PDF, or paste the text into the knowledge base.")
 
     chunk_src = source or file.filename
     # L2 review N1 (L2_PDF_HIDDEN_TEXT): text the PDF hides from its reader (white / tiny / off-page / invisible
@@ -2496,10 +2575,11 @@ async def rag_upload_pdf(request: Request, file: UploadFile = File(...), source:
 
     from sentinel.layers.layer2_rag.chunk_store import IngestRefused
     principal = _ingest_principal(request)
+    owner = _owner_key(request)
     results = []
     for chunk_text in raw_chunks:
         try:
-            res = await layer2_ingest(chunk_text, source=chunk_src, principal=principal)
+            res = await layer2_ingest(chunk_text, source=chunk_src, principal=principal, owner=owner)
         except IngestRefused as e:
             if not results:
                 raise HTTPException(status_code=e.status, detail=e.reason)
@@ -2535,16 +2615,39 @@ async def list_chunks(request: Request):
     text; every other caller gets the first 200 characters (what the dashboard shows) and no signature, so the KB --
     quarantined poison included -- cannot be dumped by an anonymous client."""
     from sentinel.core.operator_auth import is_operator
+    from sentinel.layers.layer2_rag.chunk_store import owner_tag
     chunks = layer2_get_chunks()
-    if is_operator(request):
-        return {"chunks": chunks, "redacted": False}
+    op = is_operator(request)
+    mine = owner_tag(_owner_key(request))
+    def _meta(c, drop):
+        return {k: v for k, v in (c.get("metadata") or {}).items() if k not in drop}
+    deletable = lambda c: op or (mine is not None and (c.get("metadata") or {}).get("owner") == mine)   # noqa: E731
+    if op:
+        return {"chunks": [{**c, "metadata": _meta(c, ("owner",)), "deletable": True, "chars": len(c.get("text") or "")} for c in chunks], "redacted": False}
     out = []
     for c in chunks:
-        meta = {k: v for k, v in (c.get("metadata") or {}).items() if k != "signature"}
         text = c.get("text") or ""
-        out.append({**c, "metadata": meta,
+        out.append({**c, "metadata": _meta(c, ("signature", "owner")), "deletable": deletable(c), "chars": len(text),
                     "text": text[:_PUBLIC_EXCERPT_CHARS] + ("..." if len(text) > _PUBLIC_EXCERPT_CHARS else "")})
     return {"chunks": out, "redacted": True}
+
+
+@app.post("/sentinel/rag/delete", dependencies=[Depends(_kb_sync_after)])
+async def delete_document(request: Request):
+    """Remove one document (every chunk of a source) from the shared knowledge base. Body: {"source": str}. An operator
+    may delete any document; any other caller only the documents it added itself."""
+    from sentinel.core.operator_auth import is_operator
+    from sentinel.layers.layer2_rag.chunk_store import delete_source
+    body = await _json_body(request)
+    source = body.get("source")
+    if not isinstance(source, str) or not source.strip():
+        raise HTTPException(status_code=422, detail="'source' must be the document's name.")
+    r = delete_source(source, _ingest_principal(request), is_operator(request), owner=_owner_key(request))
+    if r["deleted"] == 0 and r["refused"] > 0:
+        raise HTTPException(status_code=403, detail="You can only delete documents you added yourself. An operator can delete any.")
+    if r["deleted"] == 0:
+        raise HTTPException(status_code=404, detail="No document with that name.")
+    return {"success": True, **r}
 
 
 @app.post("/sentinel/rag/quarantine/{chunk_id}", dependencies=[Depends(_kb_sync_after)])

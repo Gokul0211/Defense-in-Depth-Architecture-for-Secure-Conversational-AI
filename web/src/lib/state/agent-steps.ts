@@ -10,7 +10,7 @@ export interface AgentStep {
   score?: number | null;
   reason?: string;
   threatClass?: string | null;
-  card?: { tool?: string; arguments?: Record<string, unknown>; held_because?: string[] } | null;
+  card?: { tool?: string; arguments?: Record<string, unknown>; held_because?: string[]; remember_host?: string } | null;
   /** Waiting for the person's yes or no. */
   awaiting?: boolean;
   runId?: string;

@@ -5,10 +5,20 @@ import type { ChatConfig, ChatOptions, ChatResult, ChatStage, ConversationSummar
 import { advance, emptyLive, type LiveState } from "./chat-live";
 import { applyAgentEvent, applyAgentMeta, emptyMeta, stepsFromTrace, type AgentMeta, type AgentStep } from "./agent-steps";
 
+/** A document attached to a chat: scanned by L2 when added, then shown on the message it was sent with. */
+export interface ChatFile {
+  name: string;
+  /** scanning = L2 is still reading it; ok = admitted; hot = quarantined or held; error = refused. */
+  state: "scanning" | "ok" | "hot" | "error";
+  note: string;
+}
+
 export interface ChatMsg {
   id: string;
   role: "user" | "assistant";
   text: string;
+  /** User messages: the documents attached with this message. */
+  files?: ChatFile[];
   result?: ChatResult;
   error?: boolean;
   /** The user pressed Stop; `text` may hold the part of the answer that had been released. */
@@ -19,6 +29,12 @@ export interface ChatMsg {
   fresh?: boolean;
   /** The server's history holds this exchange, so a regenerate must replace it instead of adding a duplicate. */
   stored?: boolean;
+  /** Seconds since 1970 when the message was sent or answered. */
+  ts?: number;
+  /** Thumbs on an answer: 1 up, -1 down. */
+  rating?: -1 | 0 | 1;
+  /** An error from a rate limit: when (ms since 1970) the server will accept a retry. */
+  retryAt?: number;
   /** Tool calls made while producing this answer. */
   steps?: AgentStep[];
   /** Autonomous mode: its plan and cross-check results. */
@@ -50,11 +66,16 @@ type ChatStore = {
   setAutonomous: (on: boolean) => void;
   liveMeta: AgentMeta;
   /** Answer a confirmation card: the person's yes or no for one tool call. */
-  decide: (callId: string, approve: boolean) => Promise<void>;
+  /** `remember`: also allow the card's host for the rest of this chat. */
+  decide: (callId: string, approve: boolean, remember?: boolean) => Promise<void>;
   config: ChatConfig | null;
   /** Text to place in the composer (set by "Rephrase and retry"); the composer clears it once it has taken it. */
   draftSeed: string | null;
   send: (text: string) => Promise<void>;
+  /** Documents attached in the composer, waiting for the next message. They move onto that message when it is sent. */
+  pendingFiles: ChatFile[];
+  attachFile: (file: File) => Promise<void>;
+  removePendingFile: (name: string) => void;
   /** Pressing Stop: ends the request, which also makes the server drop the unanswered turn. */
   stop: () => void;
   /** Ask again with the last user message (after an answer, a block, an error or a Stop). */
@@ -67,8 +88,16 @@ type ChatStore = {
   conversations: ConversationSummary[];
   conversationsState: "idle" | "loading" | "error" | "off";
   conversationsNote: string | null;
-  loadConversations: () => Promise<void>;
-  openConversation: (id: string) => Promise<void>;
+  /** How many saved conversations the server keeps for this browser (it deletes the oldest past that). */
+  conversationsLimit: number | null;
+  loadConversations: (q?: string) => Promise<void>;
+  renameConversation: (id: string, title: string) => Promise<void>;
+  /** The saved conversation as Markdown text, or null when it could not be fetched (a note says why). */
+  exportConversation: (id: string) => Promise<string | null>;
+  /** Thumbs up/down on an answer; pressing the same one again clears it. */
+  rate: (msgId: string, rating: -1 | 1) => Promise<void>;
+  /** `quiet`: a restore on page load, so a missing conversation is not reported. */
+  openConversation: (id: string, quiet?: boolean) => Promise<void>;
   removeConversation: (id: string) => Promise<void>;
   preferences: string;
   loadPreferences: () => Promise<void>;
@@ -84,11 +113,28 @@ type ChatStore = {
   refreshKb: () => Promise<void>;
   addDoc: (text: string, source: string) => Promise<void>;
   addPdf: (file: File) => Promise<void>;
+  /** Delete one document (every chunk of a source) from the knowledge base. */
+  removeDocument: (source: string) => Promise<void>;
   tamper: (chunkId: string) => Promise<void>;
 };
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 const newSession = () => `chat_${newId()}`;
+
+/** A name for pasted text that tells documents apart: its first words, made unique among `taken`. */
+export function pastedName(text: string, taken: string[]): string {
+  const words = text.replace(/\s+/g, " ").trim();
+  const base = `pasted: ${words.length > 32 ? words.slice(0, 32).trimEnd() + "..." : words}`;
+  let name = base, n = 2;
+  while (taken.includes(name)) name = `${base} (${n++})`;
+  return name;
+}
+
+/** The documents a stored turn was scoped to that the turn before it was not: where the chat "attached" them. */
+function filesOfTurn(sources: string[] | undefined, before: string[] | undefined): ChatFile[] | undefined {
+  const fresh = (sources ?? []).filter((n) => !(before ?? []).includes(n));
+  return fresh.length ? fresh.map((name) => ({ name, state: "ok" as const, note: "Scanned by L2" })) : undefined;
+}
 
 const errorText = (e: unknown): string =>
   e instanceof ApiError ? (e.status === 429 ? `${e.message} (HTTP 429)` : e.status === 401 ? `${e.message} Set NEXT_PUBLIC_DIDA_CHAT_KEY for the console. (HTTP 401)` : `${e.message} (HTTP ${e.status})`)
@@ -122,12 +168,12 @@ let inflight: AbortController | null = null;
 /** One conversation, kept outside the component so it survives switching console tabs. */
 export const useChat = create<ChatStore>()(persist((set, get) => {
   /** Run one turn against the stream and fold its frames into the store. */
-  async function run(text: string, o: { replaces?: string; addUser: boolean }) {
+  async function run(text: string, o: { replaces?: string; addUser: boolean; files?: ChatFile[] }) {
     const sid = get().sessionId;
     const ctrl = new AbortController();
     inflight = ctrl;
     set((s) => ({
-      messages: o.addUser ? [...s.messages, { id: newId(), role: "user", text }] : s.messages,
+      messages: o.addUser ? [...s.messages, { id: newId(), role: "user", text, ts: Date.now() / 1000, ...(o.files?.length ? { files: o.files } : {}) }] : s.messages,
       phase: "running", stages: null, last: null, live: emptyLive(), liveSteps: [], liveMeta: emptyMeta(),
     }));
     let streamId: string | null = null;
@@ -135,7 +181,12 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
     const autoOn = agentOn && get().autonomous;
     const same = () => get().sessionId === sid;             // false once the user started a new chat
     try {
-      const r = await chatStream({ content: text, session_id: sid, replaces: o.replaces, options: get().options, ...(autoOn ? { autonomous: true } : {}) }, {
+      // A document attached to this chat limits retrieval to it, so older documents in the shared knowledge base
+      // cannot leak into the answer. A source list the person set in settings still wins.
+      const opts = get().options;
+      const attached = [...new Set(get().messages.flatMap((m) => (m.files ?? []).filter((f) => f.state === "ok" || f.state === "hot").map((f) => f.name)))];
+      const options = opts.sources.length === 0 && attached.length > 0 ? { ...opts, sources: attached.slice(0, 10) } : opts;
+      const r = await chatStream({ content: text, session_id: sid, replaces: o.replaces, options, ...(autoOn ? { autonomous: true } : {}) }, {
         onStage: (st) => { if (same()) set((s) => ({ live: advance(s.live, st) })); },
         onAgent: (ev) => { if (same()) set((s) => ({ liveSteps: applyAgentEvent(s.liveSteps, ev), liveMeta: applyAgentMeta(s.liveMeta, ev) })); },
         onDelta: (t) => {
@@ -152,7 +203,7 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
       }, ctrl.signal, agentOn ? "/sentinel/chat/agent/stream" : "/sentinel/chat/stream");
       if (!same()) return;
       const steps = get().liveSteps.length ? get().liveSteps : stepsFromTrace(r.agent?.trace);
-      const final: ChatMsg = { id: streamId ?? newId(), role: "assistant", text: r.response, result: r, stored: isStored(r), fresh: !r.blocked, steps: steps.length ? steps : undefined, meta: autoOn ? get().liveMeta : undefined };
+      const final: ChatMsg = { id: streamId ?? newId(), role: "assistant", text: r.response, ts: Date.now() / 1000, result: r, stored: isStored(r), fresh: !r.blocked, steps: steps.length ? steps : undefined, meta: autoOn ? get().liveMeta : undefined };
       set((s) => ({
         messages: streamId ? s.messages.map((m) => (m.id === streamId ? final : m)) : [...s.messages, final],
         phase: "done", stages: r.stages, last: r, live: emptyLive(), liveSteps: [], liveMeta: emptyMeta(),
@@ -170,7 +221,7 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
         return;
       }
       set((s) => ({
-        messages: [...s.messages.filter((m) => m.id !== partial), { id: newId(), role: "assistant", text: errorText(e), error: true, stored: partial !== null, steps: s.liveSteps.length ? s.liveSteps.map((x) => ({ ...x, awaiting: false })) : undefined }],
+        messages: [...s.messages.filter((m) => m.id !== partial), { id: newId(), role: "assistant", text: errorText(e), error: true, ts: Date.now() / 1000, ...(e instanceof ApiError && e.retryAfter ? { retryAt: Date.now() + e.retryAfter * 1000 } : {}), stored: partial !== null, steps: s.liveSteps.length ? s.liveSteps.map((x) => ({ ...x, awaiting: false })) : undefined }],
         phase: "idle", stages: null, last: null, live: emptyLive(), liveSteps: [], liveMeta: emptyMeta(),
       }));
     } finally {
@@ -202,20 +253,36 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
     options: DEFAULT_OPTIONS,
     agentMode: false,
     setAgentMode: (on) => set({ agentMode: on }),
-    decide: async (callId, approve) => {
+    decide: async (callId, approve, remember = false) => {
       const step = get().liveSteps.find((x) => x.callId === callId);
       if (!step?.runId) return;
       set((s) => ({ liveSteps: s.liveSteps.map((x) => (x.callId === callId ? { ...x, awaiting: false } : x)) }));
-      try { await api.agentDecision(step.runId, callId, approve); }
+      try { await api.agentDecision(step.runId, callId, approve, remember && approve); }
       catch { /* the card had already timed out or the run ended: the stream reports the outcome */ }
     },
     config: null,
     draftSeed: null,
     send: async (raw) => {
       const text = raw.trim();
-      if (!text || get().phase === "running") return;
-      await run(text, { addUser: true });
+      if (!text || get().phase === "running" || get().kbBusy) return;
+      const files = get().pendingFiles.filter((f) => f.state !== "scanning");
+      set({ pendingFiles: [] });
+      await run(text, { addUser: true, files });
     },
+    pendingFiles: [],
+    attachFile: async (file) => {
+      if (get().kbBusy) return;
+      const name = file.name;
+      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(name);
+      const isText = /\.(txt|md)$/i.test(name) || file.type.startsWith("text/");
+      const put = (f: ChatFile) => set((s) => ({ pendingFiles: [...s.pendingFiles.filter((x) => x.name !== name), f] }));
+      if (!isPdf && !isText) { put({ name, state: "error", note: "Attach a PDF, .txt or .md file." }); return; }
+      put({ name, state: "scanning", note: "L2 is reading it" });
+      if (isPdf) await get().addPdf(file); else await get().addDoc(await file.text(), name);
+      const n = get().kbNote;
+      put({ name, state: !n ? "ok" : n.tone === "ok" ? "ok" : n.tone === "hot" ? "hot" : "error", note: n?.text ?? "Admitted." });
+    },
+    removePendingFile: (name) => set((s) => ({ pendingFiles: s.pendingFiles.filter((f) => f.name !== name) })),
     stop: () => { inflight?.abort(); },
     regenerate: async () => {
       const t = lastTurn();
@@ -227,38 +294,45 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
       const text = raw.trim();
       const t = lastTurn();
       if (!text || !t || get().phase === "running") return;
+      const files = get().messages[t.i].files;
       set((s) => ({ messages: s.messages.slice(0, t.i) }));
-      await run(text, { replaces: t.stored ? t.text : undefined, addUser: true });
+      await run(text, { replaces: t.stored ? t.text : undefined, addUser: true, files });
     },
     rephrase: (text) => set({ draftSeed: text }),
     clearDraftSeed: () => set({ draftSeed: null }),
     conversations: [],
     conversationsState: "idle",
     conversationsNote: null,
-    loadConversations: async () => {
+    conversationsLimit: null,
+    loadConversations: async (q = "") => {
       set({ conversationsState: "loading", conversationsNote: null });
       try {
-        const r = await api.conversations();
-        set({ conversations: r.conversations, conversationsState: "idle" });
+        const r = await api.conversations(q);
+        set({ conversations: r.conversations, conversationsLimit: r.limit ?? null, conversationsState: "idle" });
       } catch (e) {
         // 404 = the server runs without memory (CHAT_PERSIST=0); anything else is a real failure
         set(e instanceof ApiError && e.status === 404 ? { conversations: [], conversationsState: "off" } : { conversationsState: "error", conversationsNote: errorText(e) });
       }
     },
-    openConversation: async (id) => {
+    openConversation: async (id, quiet = false) => {
       if (get().phase === "running") return;
       try {
         const c = await api.conversation(id);
-        const messages: ChatMsg[] = c.turns.flatMap((t) => [
-          { id: newId(), role: "user" as const, text: t.user },
-          { id: newId(), role: "assistant" as const, text: t.response.response, result: t.response, stored: t.stored, steps: stepsFromTrace(t.response.agent?.trace) },
-        ]);
+        const messages: ChatMsg[] = c.turns.flatMap((t, i) => {
+          const a = t.response.agent;
+          const meta: AgentMeta | undefined = a?.autonomous ? { phase: null, plan: a.plan ?? null, checks: a.checks ?? [], notes: [] } : undefined;
+          return [
+            { id: newId(), role: "user" as const, text: t.user, ts: t.ts, files: filesOfTurn(t.response.options?.sources, c.turns[i - 1]?.response.options?.sources) },
+            { id: newId(), role: "assistant" as const, text: t.response.response, result: { ...t.response, turn: t.idx }, stored: t.stored, ts: t.ts,
+              rating: t.rating === 1 || t.rating === -1 ? t.rating : 0, steps: stepsFromTrace(a?.trace), meta },
+          ];
+        });
         const lastResult = c.turns.at(-1)?.response ?? null;
         inflight?.abort();
         set({ sessionId: id, messages, phase: lastResult ? "done" : "idle", stages: lastResult?.stages ?? null, last: lastResult, live: emptyLive(), draftSeed: null,
           conversationsNote: c.rejected > 0 ? `${c.rejected} stored message${c.rejected === 1 ? "" : "s"} failed their integrity check and were not loaded.` : null });
       } catch (e) {
-        set({ conversationsNote: errorText(e) });
+        if (!quiet) set({ conversationsNote: errorText(e) });
       }
     },
     removeConversation: async (id) => {
@@ -269,6 +343,24 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
       } catch (e) {
         set({ conversationsNote: errorText(e) });
       }
+    },
+    renameConversation: async (id, title) => {
+      try {
+        const r = await api.renameConversation(id, title);
+        set((s) => ({ conversations: s.conversations.map((c) => (c.id === id ? { ...c, title: r.title } : c)) }));
+      } catch (e) { set({ conversationsNote: errorText(e) }); }
+    },
+    exportConversation: async (id) => {
+      try { return await api.exportConversation(id); } catch (e) { set({ conversationsNote: errorText(e) }); return null; }
+    },
+    rate: async (msgId, rating) => {
+      const m = get().messages.find((x) => x.id === msgId);
+      const turn = m?.result?.turn;
+      if (!m || typeof turn !== "number") return;
+      const next: -1 | 0 | 1 = m.rating === rating ? 0 : rating;
+      const set1 = (v: -1 | 0 | 1 | undefined) => set((s) => ({ messages: s.messages.map((x) => (x.id === msgId ? { ...x, rating: v } : x)) }));
+      set1(next);
+      try { await api.rateAnswer(get().sessionId, turn, next); } catch { set1(m.rating); }
     },
     preferences: "",
     loadPreferences: async () => {
@@ -288,7 +380,7 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
     resetOptions: () => set((s) => ({ options: sanitizeOptions(s.config?.defaults ?? DEFAULT_OPTIONS, s.config) })),
     newChat: () => {
       inflight?.abort();
-      set({ sessionId: newSession(), messages: [], phase: "idle", stages: null, last: null, live: emptyLive(), liveSteps: [], liveMeta: emptyMeta(), draftSeed: null });
+      set({ sessionId: newSession(), messages: [], phase: "idle", stages: null, last: null, live: emptyLive(), liveSteps: [], liveMeta: emptyMeta(), draftSeed: null, pendingFiles: [] });
     },
 
   kb: [],
@@ -313,9 +405,20 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
     if (get().kbBusy) return;
     set({ kbBusy: true, kbNote: null });
     try {
-      const r = await api.upload(file) as { chunks_ingested?: number; chunks_quarantined?: number; chunks_review_flagged?: number };
+      const r = await api.upload(file) as { chunks_ingested?: number; chunks_quarantined?: number; chunks_review_flagged?: number; chunks_total?: number; truncated?: boolean };
       const q = r.chunks_quarantined ?? 0, f = r.chunks_review_flagged ?? 0;
-      set({ kbNote: { tone: q || f ? "hot" : "ok", text: `${r.chunks_ingested ?? 0} chunks scored: ${(r.chunks_ingested ?? 0) - q - f} admitted, ${q} quarantined, ${f} held for review.` } });
+      const cut = r.truncated ? ` Only the first ${r.chunks_ingested} of ${r.chunks_total} parts were kept, so questions about the rest will not find it.` : "";
+      set({ kbNote: { tone: q || f || r.truncated ? "hot" : "ok", text: `${r.chunks_ingested ?? 0} part${r.chunks_ingested === 1 ? "" : "s"} scored: ${(r.chunks_ingested ?? 0) - q - f} admitted, ${q} quarantined, ${f} held for review.${cut}` } });
+    } catch (e) { set({ kbNote: { tone: "error", text: errorText(e) } }); }
+    await get().refreshKb();
+    set({ kbBusy: false });
+  },
+  removeDocument: async (source) => {
+    if (get().kbBusy) return;
+    set({ kbBusy: true, kbNote: null });
+    try {
+      const r = await api.deleteDocument(source);
+      set((s) => ({ kbNote: { tone: "ok", text: `Deleted ${source} (${r.deleted} part${r.deleted === 1 ? "" : "s"}).` }, pendingFiles: s.pendingFiles.filter((f) => f.name !== source) }));
     } catch (e) { set({ kbNote: { tone: "error", text: errorText(e) } }); }
     await get().refreshKb();
     set({ kbBusy: false });
@@ -334,9 +437,11 @@ export const useChat = create<ChatStore>()(persist((set, get) => {
   name: "dida-chat-options",
   version: 1,
   storage: createJSONStorage(() => localStorage),
-  partialize: (s) => ({ options: s.options, agentMode: s.agentMode, autonomous: s.autonomous }),
+  partialize: (s) => ({ options: s.options, agentMode: s.agentMode, autonomous: s.autonomous, sessionId: s.sessionId }),
   merge: (persisted, current) => {
-    const p = (persisted ?? {}) as { options?: unknown; agentMode?: unknown; autonomous?: unknown };
-    return { ...current, options: sanitizeOptions(p.options, null), agentMode: p.agentMode === true, autonomous: p.autonomous === true };
+    const p = (persisted ?? {}) as { options?: unknown; agentMode?: unknown; autonomous?: unknown; sessionId?: unknown };
+    // the id of the chat that was open, so a reload picks it up again (ChatPanel loads its messages)
+    const sessionId = typeof p.sessionId === "string" && /^chat_[a-z0-9]{4,16}$/.test(p.sessionId) ? p.sessionId : current.sessionId;
+    return { ...current, sessionId, options: sanitizeOptions(p.options, null), agentMode: p.agentMode === true, autonomous: p.autonomous === true };
   },
 }));

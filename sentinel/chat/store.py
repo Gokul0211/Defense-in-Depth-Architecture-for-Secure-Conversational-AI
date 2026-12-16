@@ -83,6 +83,8 @@ class ChatStore:
                     ts REAL NOT NULL, PRIMARY KEY (conv, idx));
                 CREATE TABLE IF NOT EXISTS summaries (conv TEXT PRIMARY KEY, upto INTEGER NOT NULL, text TEXT NOT NULL,
                     sig TEXT NOT NULL, ts REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS feedback (conv TEXT NOT NULL, idx INTEGER NOT NULL, rating INTEGER NOT NULL,
+                    ts REAL NOT NULL, PRIMARY KEY (conv, idx));
                 CREATE TABLE IF NOT EXISTS preferences (profile TEXT PRIMARY KEY, text TEXT NOT NULL, sig TEXT NOT NULL,
                     ts REAL NOT NULL);
             """)
@@ -121,7 +123,7 @@ class ChatStore:
             return True
 
     def _delete(self, conv: str) -> None:
-        for t in ("turns", "summaries"):
+        for t in ("turns", "summaries", "feedback"):
             self._db.execute(f"DELETE FROM {t} WHERE conv=?", (conv,))
         self._db.execute("DELETE FROM conversations WHERE id=?", (conv,))
 
@@ -132,14 +134,59 @@ class ChatStore:
             self._delete(conv)
             return True
 
-    def list_conversations(self, profile: str) -> list[dict]:
+    def list_conversations(self, profile: str, q: str = "") -> list[dict]:
+        """This profile's conversations, newest first. `q` keeps those whose title or any message contains it."""
         if not valid_profile(profile):
             return []
+        sql = ("SELECT c.id, c.title, c.created, c.updated, (SELECT COUNT(*) FROM turns t WHERE t.conv=c.id) AS turns "
+               "FROM conversations c WHERE c.profile=?")
+        args: list = [profile]
+        q = q.strip()[:100]
+        if q:
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            sql += (" AND (c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM turns t WHERE t.conv=c.id AND "
+                    "(t.user_text LIKE ? ESCAPE '\\' OR t.assistant_text LIKE ? ESCAPE '\\')))")
+            args += [like, like, like]
         with self._lock:
-            rows = self._db.execute(
-                "SELECT c.id, c.title, c.created, c.updated, (SELECT COUNT(*) FROM turns t WHERE t.conv=c.id) AS turns "
-                "FROM conversations c WHERE c.profile=? ORDER BY c.updated DESC", (profile,)).fetchall()
+            rows = self._db.execute(sql + " ORDER BY c.updated DESC", args).fetchall()
         return [dict(r) for r in rows]
+
+    def rename_conversation(self, conv: str, profile: str, title: str) -> str | None:
+        """The new title (one line, at most MAX_TITLE characters), or None when it is empty or not this profile's."""
+        title = " ".join(title.split())[:MAX_TITLE]
+        if not title:
+            return None
+        with self._lock:
+            if self.owner(conv) != profile:
+                return None
+            self._db.execute("UPDATE conversations SET title=? WHERE id=?", (title, conv))
+        return title
+
+    def title(self, conv: str) -> str:
+        with self._lock:
+            r = self._db.execute("SELECT title FROM conversations WHERE id=?", (conv,)).fetchone()
+        return r["title"] if r else conv
+
+    def set_feedback(self, conv: str, profile: str, idx: int, rating: int) -> bool:
+        """Thumbs up (1), down (-1) or cleared (0) for the answer of turn `idx`. Not shown to any model."""
+        with self._lock:
+            if self.owner(conv) != profile or not self._db.execute("SELECT 1 FROM turns WHERE conv=? AND idx=?", (conv, idx)).fetchone():
+                return False
+            if rating == 0:
+                self._db.execute("DELETE FROM feedback WHERE conv=? AND idx=?", (conv, idx))
+            else:
+                self._db.execute("INSERT OR REPLACE INTO feedback VALUES (?,?,?,?)", (conv, idx, 1 if rating > 0 else -1, time.time()))
+        return True
+
+    def export_markdown(self, conv: str, profile: str) -> str | None:
+        """The transcript as Markdown (what the user saw: blocked turns show DIDA's notice), or None if not this profile's."""
+        turns, _bad = self._verified_turns(conv, profile)
+        if self.owner(conv) != profile:
+            return None
+        out = [f"# {self.title(conv)}", ""]
+        for t in turns:
+            out += ["**You:**", "", t["user_text"], "", "**Assistant:**" if t["in_history"] else "**DIDA (blocked):**", "", t["assistant_text"], ""]
+        return "\n".join(out)
 
     # ---- turns ------------------------------------------------------------------------------------------------
     def add_turn(self, conv: str, profile: str, user_text: str, assistant_text: str, in_history: bool, payload: dict) -> int | None:
@@ -198,8 +245,10 @@ class ChatStore:
     def load_turns(self, conv: str, profile: str) -> tuple[list[dict], int]:
         """(turns for the transcript: user text + the response payload shown at the time, rejected count)."""
         turns, bad = self._verified_turns(conv, profile)
+        with self._lock:
+            rated = {r["idx"]: r["rating"] for r in self._db.execute("SELECT idx, rating FROM feedback WHERE conv=?", (conv,)).fetchall()}
         return [{"idx": t["idx"], "user": t["user_text"], "response": json.loads(t["payload"]),
-                 "stored": bool(t["in_history"]), "ts": t["ts"]} for t in turns], bad
+                 "stored": bool(t["in_history"]), "ts": t["ts"], "rating": rated.get(t["idx"], 0)} for t in turns], bad
 
     def turn_count(self, conv: str) -> int:
         with self._lock:

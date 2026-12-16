@@ -3,11 +3,11 @@ import type { ChatResult, ChatStage } from "@/lib/api/types";
 
 vi.mock("@/lib/api/client", async (orig) => {
   const real = await orig<typeof import("@/lib/api/client")>();
-  return { ...real, chatStream: vi.fn(), api: { ...real.api, chatConfig: vi.fn() } };
+  return { ...real, chatStream: vi.fn(), api: { ...real.api, chatConfig: vi.fn(), ingest: vi.fn(), upload: vi.fn(), ragChunks: vi.fn(), deleteDocument: vi.fn(), conversation: vi.fn(), conversations: vi.fn(), renameConversation: vi.fn(), exportConversation: vi.fn(), rateAnswer: vi.fn() } };
 });
 
 import { ApiError, api, chatStream } from "@/lib/api/client";
-import { DEFAULT_OPTIONS, isStored, sanitizeOptions, useChat } from "./chat-store";
+import { DEFAULT_OPTIONS, isStored, pastedName, sanitizeOptions, useChat } from "./chat-store";
 
 const stream = vi.mocked(chatStream);
 type Handlers = Parameters<typeof chatStream>[1];
@@ -286,5 +286,161 @@ describe("server-side tool opt-in", () => {
     expect(sanitizeOptions({ external: ["browser_search"] }, { ...cfg, external_tools: [] }).external).toEqual([]);
     expect(sanitizeOptions({ external: "browser_search" }, null).external).toEqual([]);
     expect(sanitizeOptions({}, null).external).toEqual([]);
+  });
+});
+
+describe("attached documents", () => {
+  const note = (name: string) => new File(["hello"], name, { type: "text/plain" });
+  beforeEach(() => { vi.mocked(api.ingest).mockResolvedValue({}); vi.mocked(api.ragChunks).mockResolvedValue({ chunks: [] }); useChat.setState({ pendingFiles: [], kbNote: null, kbBusy: false }); });
+
+  it("a scanned file waits in the composer, then rides on the next message and leaves the composer", async () => {
+    await state().attachFile(note("falcon.txt"));
+    expect(state().pendingFiles).toMatchObject([{ name: "falcon.txt", state: "ok" }]);
+    stream.mockResolvedValueOnce(answer("ok"));
+    await state().send("what is in it?");
+    expect(state().pendingFiles).toEqual([]);
+    expect(state().messages[0].files).toMatchObject([{ name: "falcon.txt", state: "ok" }]);
+  });
+
+  it("limits retrieval to the files attached in this chat, unless a source list was set", async () => {
+    await state().attachFile(note("falcon.txt"));
+    stream.mockResolvedValueOnce(answer("a"));
+    await state().send("one");
+    expect(stream.mock.calls[0][0].options?.sources).toEqual(["falcon.txt"]);
+    stream.mockResolvedValueOnce(answer("b"));
+    await state().send("two");                                   // a later turn keeps the limit
+    expect(stream.mock.calls[1][0].options?.sources).toEqual(["falcon.txt"]);
+    useChat.setState({ options: { ...DEFAULT_OPTIONS, sources: ["mine.pdf"] } });
+    stream.mockResolvedValueOnce(answer("c"));
+    await state().send("three");
+    expect(stream.mock.calls[2][0].options?.sources).toEqual(["mine.pdf"]);
+  });
+
+  it("a refused file is shown as not added and does not limit retrieval", async () => {
+    await state().attachFile(new File(["x"], "pic.png", { type: "image/png" }));
+    expect(state().pendingFiles).toMatchObject([{ name: "pic.png", state: "error" }]);
+    stream.mockResolvedValueOnce(answer("ok"));
+    await state().send("hi");
+    expect(stream.mock.calls[0][0].options?.sources).toEqual([]);
+  });
+
+  it("a new chat drops files that were never sent", async () => {
+    await state().attachFile(note("falcon.txt"));
+    state().newChat();
+    expect(state().pendingFiles).toEqual([]);
+  });
+});
+
+describe("removing a document", () => {
+  it("deletes it by source, reports it and drops a matching pending chip", async () => {
+    vi.mocked(api.deleteDocument).mockResolvedValue({ success: true, deleted: 2 });
+    vi.mocked(api.ragChunks).mockResolvedValue({ chunks: [] });
+    useChat.setState({ kbBusy: false, pendingFiles: [{ name: "a.pdf", state: "ok", note: "" }] });
+    await state().removeDocument("a.pdf");
+    expect(api.deleteDocument).toHaveBeenCalledWith("a.pdf");
+    expect(state().kbNote).toMatchObject({ tone: "ok", text: "Deleted a.pdf (2 parts)." });
+    expect(state().pendingFiles).toEqual([]);
+  });
+  it("shows the server's refusal", async () => {
+    vi.mocked(api.deleteDocument).mockRejectedValue(new ApiError("You can only delete documents you added yourself.", 403));
+    vi.mocked(api.ragChunks).mockResolvedValue({ chunks: [] });
+    useChat.setState({ kbBusy: false });
+    await state().removeDocument("old.pdf");
+    expect(state().kbNote?.tone).toBe("error");
+  });
+});
+
+describe("pastedName", () => {
+  it("names a paste by its first words and keeps two pastes apart", () => {
+    expect(pastedName("  The otter\nsanctuary opens at ten.  ", [])).toBe("pasted: The otter sanctuary opens at ten...");
+    const first = pastedName("Same text", []);
+    expect(pastedName("Same text", [first])).toBe(`${first} (2)`);
+  });
+});
+
+describe("reopening a saved chat", () => {
+  const turn = (user: string, sources: string[], agent?: ChatResult["agent"]) =>
+    ({ idx: 0, user, stored: true, ts: 0, response: answer("reply", { options: { ...DEFAULT_OPTIONS, sources }, agent }) });
+
+  it("shows a file chip on the turn where it first appeared, not on every later turn", async () => {
+    vi.mocked(api.conversation).mockResolvedValue({ id: "chat_abcd1234", rejected: 0,
+      turns: [turn("one", []), turn("about it", ["a.pdf"]), turn("and more", ["a.pdf"])] } as never);
+    await state().openConversation("chat_abcd1234");
+    const users = state().messages.filter((m) => m.role === "user");
+    expect(users.map((m) => m.files?.map((f) => f.name))).toEqual([undefined, ["a.pdf"], undefined]);
+  });
+
+  it("brings back the autonomous plan and cross-check", async () => {
+    const plan = { objective: "Look it up", steps: [{ id: 1, goal: "Fetch", tool: "web_fetch", rationale: "" }] };
+    vi.mocked(api.conversation).mockResolvedValue({ id: "chat_abcd1234", rejected: 0,
+      turns: [turn("go", [], { stop_reason: "done", tool_calls: 1, trace: [], autonomous: true, plan, checks: [{ supported: true, severity: "info" }] })] } as never);
+    await state().openConversation("chat_abcd1234");
+    expect(state().messages[1].meta).toMatchObject({ plan, checks: [{ supported: true, severity: "info" }] });
+  });
+
+  it("says nothing when a quiet restore finds no saved chat", async () => {
+    vi.mocked(api.conversation).mockRejectedValue(new ApiError("No such conversation.", 404));
+    await state().openConversation("chat_abcd1234", true);
+    expect(state().conversationsNote).toBeNull();
+  });
+});
+
+describe("saved chats: rename, export, search", () => {
+  const sum = (id: string, title: string) => ({ id, title, created: 0, updated: 0, turns: 2 });
+  it("loads with a search text and keeps the server's limit", async () => {
+    vi.mocked(api.conversations).mockResolvedValue({ conversations: [sum("a", "One")], limit: 200 });
+    await state().loadConversations("otter");
+    expect(api.conversations).toHaveBeenCalledWith("otter");
+    expect(state().conversationsLimit).toBe(200);
+    expect(state().conversations.map((c) => c.id)).toEqual(["a"]);
+  });
+  it("renames in the list with the title the server kept", async () => {
+    useChat.setState({ conversations: [sum("a", "One")] });
+    vi.mocked(api.renameConversation).mockResolvedValue({ id: "a", title: "Trimmed" });
+    await state().renameConversation("a", "  Trimmed  ");
+    expect(state().conversations[0].title).toBe("Trimmed");
+  });
+  it("hands back the Markdown, or null with a note when it fails", async () => {
+    vi.mocked(api.exportConversation).mockResolvedValueOnce("# T");
+    expect(await state().exportConversation("a")).toBe("# T");
+    vi.mocked(api.exportConversation).mockRejectedValueOnce(new ApiError(404, "No such conversation."));
+    expect(await state().exportConversation("a")).toBeNull();
+    expect(state().conversationsNote).toContain("No such conversation");
+  });
+});
+
+describe("rating an answer", () => {
+  const put = (turn?: number) => useChat.setState({ sessionId: "chat_abcd1234", messages: [{ id: "m1", role: "assistant", text: "hi", result: answer("hi", { turn }) }] });
+  it("sets, switches and clears a rating", async () => {
+    put(0);
+    vi.mocked(api.rateAnswer).mockResolvedValue({ turn: 0, rating: 1 });
+    await state().rate("m1", 1);
+    expect(state().messages[0].rating).toBe(1);
+    await state().rate("m1", -1);
+    expect(state().messages[0].rating).toBe(-1);
+    await state().rate("m1", -1);
+    expect(state().messages[0].rating).toBe(0);
+    expect(vi.mocked(api.rateAnswer).mock.calls.map((c) => c[2])).toEqual([1, -1, 0]);
+  });
+  it("puts it back when the server refuses, and does nothing for an answer that was not saved", async () => {
+    put(0);
+    vi.mocked(api.rateAnswer).mockRejectedValue(new ApiError(404, "No such answer."));
+    await state().rate("m1", 1);
+    expect(state().messages[0].rating).toBeUndefined();
+    vi.mocked(api.rateAnswer).mockClear();
+    put(undefined);
+    await state().rate("m1", 1);
+    expect(api.rateAnswer).not.toHaveBeenCalled();
+  });
+});
+
+describe("a rate limit", () => {
+  it("remembers when the server will accept a retry", async () => {
+    stream.mockRejectedValueOnce(new ApiError(429, "Too many requests.", undefined, 12));
+    const before = Date.now();
+    await state().send("hello");
+    const err = state().messages.find((m) => m.error)!;
+    expect(err.retryAt).toBeGreaterThanOrEqual(before + 12000);
+    expect(err.retryAt).toBeLessThan(before + 13000);
   });
 });

@@ -1,12 +1,12 @@
 import { SseParser } from "./sse";
 import type { AgentEvent } from "@/lib/state/agent-steps";
-import type { ChatConfig, ChatOptions, ChatResult, ConversationSummary, DemoList, StoredConversation, KbChunk, Health, SessionState, SessionSummary, StreamStage, ThreatEvent, Thresholds } from "./types";
+import type { ChatConfig, ChatOptions, ChatResult, ConversationList, DemoList, StoredConversation, KbChunk, Health, SessionState, SessionSummary, StreamStage, ThreatEvent, Thresholds } from "./types";
 
 export const API_URL = (process.env.NEXT_PUBLIC_DIDA_API_URL ?? "http://localhost:8080").replace(/\/$/, "");
 export const WS_URL = API_URL.replace(/^http/, "ws") + "/ws/events";
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public body?: unknown) { super(message); this.name = "ApiError"; }
+  constructor(public status: number, message: string, public body?: unknown, /** Seconds the server asked the client to wait (Retry-After on a 429). */ public retryAfter?: number) { super(message); this.name = "ApiError"; }
 }
 export class TimeoutError extends Error {
   constructor(public ms: number) { super(`The backend did not answer within ${Math.round(ms / 1000)}s. The first request after a start can be slow while models load; try again.`); this.name = "TimeoutError"; }
@@ -14,6 +14,8 @@ export class TimeoutError extends Error {
 export class OfflineError extends Error {
   constructor() { super(`Backend not reachable at ${API_URL}. Start it with python main.py.`); this.name = "OfflineError"; }
 }
+
+const retryAfterOf = (res: Response): number | undefined => { const n = Number(res.headers.get("Retry-After")); return Number.isFinite(n) && n > 0 ? Math.min(n, 3600) : undefined; };
 
 type Opts = { method?: string; json?: unknown; form?: FormData; timeoutMs?: number; signal?: AbortSignal };
 
@@ -50,7 +52,7 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
   try {
     const res = await fetch(API_URL + path, {
       method: opts.method ?? (opts.json || opts.form ? "POST" : "GET"),
-      headers: { ...(opts.json ? { "Content-Type": "application/json" } : {}), ...(path.startsWith("/sentinel/chat") ? chatHeaders() : {}) },
+      headers: { ...(opts.json ? { "Content-Type": "application/json" } : {}), ...(path.startsWith("/sentinel/chat") || path.startsWith("/sentinel/rag/") ? chatHeaders() : {}) },
       body: opts.form ?? (opts.json ? JSON.stringify(opts.json) : undefined),
       signal: ctrl.signal,
     });
@@ -59,7 +61,7 @@ export async function request<T>(path: string, opts: Opts = {}): Promise<T> {
     try { body = text ? JSON.parse(text) : null; } catch { /* keep text */ }
     if (!res.ok) {
       const detail = typeof body === "object" && body && "detail" in body ? String((body as { detail: unknown }).detail) : text || res.statusText;
-      throw new ApiError(res.status, detail, body);
+      throw new ApiError(res.status, detail, body, retryAfterOf(res));
     }
     return body as T;
   } catch (e) {
@@ -99,7 +101,7 @@ export async function chatStream(body: ChatStreamBody, h: ChatStreamHandlers = {
       const text = await res.text();
       let detail = text || res.statusText;
       try { const j = JSON.parse(text); if (j && typeof j === "object" && "detail" in j) detail = String(j.detail); } catch { /* keep text */ }
-      throw new ApiError(res.status, detail);
+      throw new ApiError(res.status, detail, undefined, retryAfterOf(res));
     }
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -141,6 +143,7 @@ export const api = {
   l1Scan: (text: string, harmHead = true) => request<Record<string, unknown>>("/sentinel/l1/scan", { json: { text, harm_head: harmHead } }),
   ingest: (text: string, source = "playground") => request<Record<string, unknown>>("/sentinel/rag/ingest", { json: { text, source } }),
   ragChunks: () => request<{ chunks: KbChunk[] }>("/sentinel/rag/chunks"),
+  deleteDocument: (source: string) => request<{ success: boolean; deleted: number }>("/sentinel/rag/delete", { json: { source } }),
   tamper: (id: string) => request<{ success: boolean; message: string }>(`/sentinel/rag/tamper/${encodeURIComponent(id)}`, { method: "POST" }),
   upload: (file: File) => { const f = new FormData(); f.append("file", file); return request<Record<string, unknown>>("/sentinel/rag/upload", { form: f }); },
   toolCall: (body: Record<string, unknown>) => request<Record<string, unknown>>("/sentinel/agent/tool_call", { json: body }),
@@ -148,9 +151,12 @@ export const api = {
   outputScan: (response: string, system_prompt = "", session_id?: string) => request<Record<string, unknown>>("/sentinel/output/scan", { json: { response, system_prompt, session_id } }),
   chatConfig: () => request<ChatConfig>("/sentinel/chat/config", { timeoutMs: 6000 }),
   chatTools: () => request<{ tools: { name: string; description: string; capability: string }[]; mediated: boolean; budget?: { steps: number; tool_calls: number; seconds: number } }>("/sentinel/chat/tools", { timeoutMs: 6000 }),
-  agentDecision: (run_id: string, call_id: string, approve: boolean) =>
-    request<{ recorded: boolean; approved: boolean }>("/sentinel/chat/agent/decision", { method: "POST", json: { run_id, call_id, approve }, timeoutMs: 8000 }),
-  conversations: () => request<{ conversations: ConversationSummary[] }>("/sentinel/chat/conversations", { timeoutMs: 8000 }),
+  agentDecision: (run_id: string, call_id: string, approve: boolean, remember = false) =>
+    request<{ recorded: boolean; approved: boolean; remembered_host?: string }>("/sentinel/chat/agent/decision", { method: "POST", json: { run_id, call_id, approve, ...(remember ? { remember: true } : {}) }, timeoutMs: 8000 }),
+  conversations: (q = "") => request<ConversationList>(`/sentinel/chat/conversations${q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`, { timeoutMs: 8000 }),
+  renameConversation: (id: string, title: string) => request<{ id: string; title: string }>(`/sentinel/chat/conversations/${encodeURIComponent(id)}`, { method: "PUT", json: { title }, timeoutMs: 8000 }),
+  exportConversation: (id: string) => request<string>(`/sentinel/chat/conversations/${encodeURIComponent(id)}/export`, { timeoutMs: 8000 }),
+  rateAnswer: (id: string, turn: number, rating: -1 | 0 | 1) => request<{ turn: number; rating: number }>(`/sentinel/chat/conversations/${encodeURIComponent(id)}/feedback`, { method: "PUT", json: { turn, rating }, timeoutMs: 8000 }),
   conversation: (id: string) => request<StoredConversation>(`/sentinel/chat/conversations/${encodeURIComponent(id)}`, { timeoutMs: 8000 }),
   deleteConversation: (id: string) => request<{ deleted: string }>(`/sentinel/chat/conversations/${encodeURIComponent(id)}`, { method: "DELETE", timeoutMs: 8000 }),
   preferences: () => request<{ text: string; max_chars: number }>("/sentinel/chat/preferences", { timeoutMs: 8000 }),

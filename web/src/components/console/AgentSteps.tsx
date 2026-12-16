@@ -22,6 +22,7 @@ const argSummary = (a: Record<string, unknown>) => {
 function Step({ s, live }: { s: AgentStep; live: boolean }) {
   const [open, setOpen] = useState(false);
   const decide = useChat((x) => x.decide);
+  const [always, setAlways] = useState(false);
   const v = s.verdict ? VERDICT[s.verdict] : undefined;
   const state = s.awaiting ? "waiting for you" : s.result ? (s.result.declined ? "declined" : s.result.withheld ? "output withheld" : s.result.ok ? "done" : "failed") : s.verdict === "block" ? "not run" : live ? "checking…" : "";
   return (
@@ -41,8 +42,14 @@ function Step({ s, live }: { s: AgentStep; live: boolean }) {
           <p className="flex items-center gap-1.5 text-fg"><ShieldWarning size={13} aria-hidden className="text-accent-text" />DIDA is holding this call until you decide.</p>
           {(s.card?.held_because ?? (s.reason ? [s.reason] : [])).map((r) => <p key={r} className="text-fg-2">{r}</p>)}
           <pre className="mono max-h-24 overflow-auto whitespace-pre-wrap break-all bg-sheet p-2 text-[0.65rem] text-fg-2">{JSON.stringify(s.card?.arguments ?? s.arguments, null, 1)}</pre>
+          {s.card?.remember_host && (
+            <label className="flex items-center gap-2 text-fg-2">
+              <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+              Also allow {s.card.remember_host} for the rest of this chat
+            </label>
+          )}
           <div className="flex gap-2">
-            <button type="button" onClick={() => void decide(s.callId, true)} className="inline-flex h-8 items-center gap-1.5 border border-fg bg-fg px-3 text-[0.8125rem] text-paper hover:bg-fg-2"><Check size={12} aria-hidden />Approve</button>
+            <button type="button" onClick={() => void decide(s.callId, true, always)} className="inline-flex h-8 items-center gap-1.5 border border-fg bg-fg px-3 text-[0.8125rem] text-paper hover:bg-fg-2"><Check size={12} aria-hidden />Approve</button>
             <button type="button" onClick={() => void decide(s.callId, false)} className="inline-flex h-8 items-center gap-1.5 border border-line-strong px-3 text-[0.8125rem] text-fg-2 hover:bg-paper-2 hover:text-fg"><X size={12} aria-hidden />Decline</button>
           </div>
         </div>

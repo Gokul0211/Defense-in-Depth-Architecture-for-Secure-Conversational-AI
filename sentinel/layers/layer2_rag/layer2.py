@@ -3,13 +3,13 @@ from .chunk_store import (ingest_chunk, get_all_chunks, quarantine_chunk, retrie
                           reset_store, get_chunks_for_provenance, retrieval_flagged, review_chunk)
 
 async def layer2_ingest(text: str, source: str, session_id: str | None = None,
-                        scope: str | None = None, principal: str | None = None) -> dict:
+                        scope: str | None = None, principal: str | None = None, owner: str | None = None) -> dict:
     """
     Public interface to ingest a document chunk. Tool outputs (source "tool_response*")
     are stored per session and never enter the shared, retrievable knowledge base (B-1);
     pass the session_id so that session's L4 can trace against them.
     """
-    return await ingest_chunk(text, source, session_id=session_id, scope=scope, principal=principal)
+    return await ingest_chunk(text, source, session_id=session_id, scope=scope, principal=principal, owner=owner)
 
 async def layer2_validate_context(query: str, *, mode: str | None = None, filters: dict | None = None,
                                   rerank: bool | None = None) -> tuple[L2Result, list]:

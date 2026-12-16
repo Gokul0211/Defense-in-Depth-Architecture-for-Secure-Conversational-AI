@@ -68,10 +68,30 @@ describe("agent mode", () => {
     await Promise.resolve();
     expect(state().liveSteps[0]).toMatchObject({ awaiting: true, runId: "run9" });
     await state().decide("c1", true);
-    expect(api.agentDecision).toHaveBeenCalledWith("run9", "c1", true);
+    expect(api.agentDecision).toHaveBeenCalledWith("run9", "c1", true, false);
     expect(state().liveSteps[0].awaiting).toBe(false);
     release();
     await p;
+  });
+
+  it("remembering a host is only sent with an approval", async () => {
+    const wait = async (decide: boolean) => {
+      let release!: () => void;
+      stream.mockImplementationOnce(async (_b, h) => {
+        h?.onAgent?.(ev({ event: "tool_call", call_id: "c1", tool: "web_fetch", arguments: { url: "https://x" } }));
+        h?.onAgent?.(ev({ event: "tool_confirm", call_id: "c1", run_id: "run9", card: { remember_host: "x" } }));
+        await new Promise<void>((r) => { release = r; });
+        return res("ok");
+      });
+      const p = state().send("go");
+      await Promise.resolve();
+      await state().decide("c1", decide, true);
+      release();
+      await p;
+    };
+    await wait(true);
+    await wait(false);
+    expect(vi.mocked(api.agentDecision).mock.calls.map((c) => [c[2], c[3]])).toEqual([[true, true], [false, false]]);
   });
 
   it("deciding on a call that is not waiting does nothing", async () => {

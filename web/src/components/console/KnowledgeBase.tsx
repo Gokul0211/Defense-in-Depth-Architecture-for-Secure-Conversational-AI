@@ -1,9 +1,10 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Trash } from "@phosphor-icons/react";
 import clsx from "clsx";
 import { useApiHealth } from "@/hooks/useApiHealth";
 import { KB_PRESETS } from "@/lib/content/samples";
-import { useChat } from "@/lib/state/chat-store";
+import { pastedName, useChat } from "@/lib/state/chat-store";
 import type { KbChunk } from "@/lib/api/types";
 
 function statusOf(c: KbChunk): { label: string; hot: boolean } {
@@ -17,7 +18,7 @@ function statusOf(c: KbChunk): { label: string; hot: boolean } {
  * it is retrieved; only admitted chunks that match a question are put in the model's prompt.
  */
 export function KnowledgeBase({ onAsk }: { onAsk: (question: string) => void }) {
-  const { kb, kbBusy, kbNote, refreshKb, addDoc, addPdf, tamper } = useChat();
+  const { kb, kbBusy, kbNote, refreshKb, addDoc, addPdf, tamper, removeDocument } = useChat();
   const health = useApiHealth();
   const online = health.status === "online";
   const [text, setText] = useState("");
@@ -25,6 +26,21 @@ export function KnowledgeBase({ onAsk }: { onAsk: (question: string) => void }) 
   const file = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (online) void refreshKb(); }, [online, refreshKb]);
+
+  // One row per document: the chunks that share a source.
+  const docs = useMemo(() => {
+    const m = new Map<string, { name: string; parts: number; deletable: boolean; chars: number; held: number; added?: number }>();
+    for (const c of kb) {
+      const name = c.metadata.source ?? "unknown source";
+      const d = m.get(name) ?? { name, parts: 0, deletable: true, chars: 0, held: 0 };
+      d.parts += 1; d.deletable = d.deletable && c.deletable === true;
+      d.chars += c.chars ?? 0;
+      if (c.quarantined || c.review_flagged) d.held += 1;
+      if (c.metadata.added && (!d.added || c.metadata.added < d.added)) d.added = c.metadata.added;
+      m.set(name, d);
+    }
+    return [...m.values()];
+  }, [kb]);
 
   const add = async (body: string, source: string, ask?: string) => {
     await addDoc(body, source);
@@ -52,7 +68,7 @@ export function KnowledgeBase({ onAsk }: { onAsk: (question: string) => void }) 
         <textarea id="kb-text" rows={4} value={text} onChange={(e) => setText(e.target.value)} disabled={!online}
           className="mono mt-1.5 w-full resize-y border border-line-strong bg-sheet p-2.5 text-[0.8125rem] text-fg placeholder:text-fg-3" placeholder="Document text" />
         <div className="mt-2 flex flex-wrap items-center gap-2">
-          <button disabled={!online || kbBusy || !text.trim()} onClick={async () => { await add(text, "pasted_document"); setText(""); }}
+          <button disabled={!online || kbBusy || !text.trim()} onClick={async () => { await add(text, pastedName(text, docs.map((d) => d.name))); setText(""); }}
             className="h-9 border border-fg bg-accent px-4 text-[0.8125rem] font-medium text-fg hover:bg-accent-hover disabled:opacity-40">{kbBusy ? "Scoring" : "Add document"}</button>
           <input ref={file} type="file" accept="application/pdf,.pdf" className="sr-only-text" aria-label="Upload a PDF"
             onChange={async (e) => { const f = e.target.files?.[0]; if (f) await addPdf(f); if (file.current) file.current.value = ""; }} />
@@ -71,6 +87,31 @@ export function KnowledgeBase({ onAsk }: { onAsk: (question: string) => void }) 
           <div className="mt-2 flex flex-col items-start gap-2">
             {asks.map((a) => <button key={a} onClick={() => onAsk(a)} className="border border-line-strong px-3.5 py-2 text-left text-[0.8125rem] text-fg-2 hover:bg-paper-2 hover:text-fg">{a}</button>)}
           </div>
+        </div>
+      )}
+
+      {docs.length > 0 && (
+        <div>
+          <p className="text-xs text-fg-3">Documents</p>
+          <ul className="mt-2 space-y-1.5">
+            {docs.map((d) => (
+              <li key={d.name} className="surface-2 flex items-center gap-2 px-3 py-2 text-xs">
+                <span className="min-w-0 flex-1 truncate text-fg">{d.name}</span>
+                <span className="shrink-0 text-fg-3">
+                  {d.parts} part{d.parts === 1 ? "" : "s"}
+                  {d.chars > 0 && <> &middot; {d.chars >= 1000 ? `${(d.chars / 1000).toFixed(1)}k` : d.chars} chars</>}
+                  {d.added && <> &middot; added {new Date(d.added * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}</>}
+                </span>
+                {d.held > 0 && <span className="shrink-0 border border-fg bg-accent px-1.5 text-[0.75rem] font-medium text-fg">{d.held} held out</span>}
+                <button type="button" disabled={kbBusy || !d.deletable} aria-label={`Delete ${d.name}`}
+                  title={d.deletable ? "Remove this document and all its parts from the knowledge base" : "You can only delete documents you added yourself. Older documents need an operator."}
+                  onClick={() => { if (window.confirm(`Delete ${d.name}? Every chat will stop finding it.`)) void removeDocument(d.name); }}
+                  className="grid size-7 shrink-0 place-items-center text-fg-3 hover:bg-paper-2 hover:text-accent-text disabled:opacity-30">
+                  <Trash size={14} aria-hidden />
+                </button>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

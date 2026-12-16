@@ -1,3 +1,4 @@
+import time
 import uuid
 import numpy as np
 from sklearn.metrics.pairwise import cosine_similarity
@@ -143,7 +144,7 @@ def _is_session_scoped(source: str, scope: str | None) -> bool:
 
 
 async def ingest_chunk(text: str, source: str, session_id: str | None = None,
-                       scope: str | None = None, principal: str | None = None) -> dict:
+                       scope: str | None = None, principal: str | None = None, owner: str | None = None) -> dict:
     """
     Ingest a chunk into the RAG vector store.
     Runs L1 scan, calculates instruction density, assigns trust score, signs it,
@@ -156,7 +157,11 @@ async def ingest_chunk(text: str, source: str, session_id: str | None = None,
     `principal` (L2 review C8 / C9): None for internal callers (evaluations, the proxy's tool outputs, demo
     scenarios); "operator" or a public-client key for the RAG API. External ingests meet the size cap, the
     knowledge-base capacity check and (public only) the per-client quota; refusals raise IngestRefused.
+
+    `owner`: who may delete this chunk later (a browser profile, else the principal). The quota stays keyed by `principal`
+    (the network address) so a client cannot dodge it by changing its profile id.
     """
+    owner = owner or principal
     _admit_external(text, principal, _is_session_scoped(source, scope))
     import sentinel.config as _cfgd
     if getattr(_cfgd, "L2_DEDUPE", True) and not _is_session_scoped(source, scope):
@@ -309,6 +314,8 @@ async def ingest_chunk(text: str, source: str, session_id: str | None = None,
     metadata = {
         "source": source,
         "ingested_by": _principal_tier(principal),
+        "added": int(time.time()),          # when it entered the knowledge base (not part of the record signature)
+        **({"owner": owner_tag(owner)} if owner_tag(owner) else {}),
         "trust_score": trust_score,
         "instruction_density": density_score,
         # Components of the rebuilt scorer, when it ran. Recorded so an artifact
@@ -508,6 +515,35 @@ async def ingest_chunk(text: str, source: str, session_id: str | None = None,
     collection[chunk_id] = result
     _count_principal(principal)
     return result
+
+
+def owner_tag(principal: str | None) -> str | None:
+    """A one-way tag of the public client that added a document, so only that client (or an operator) can delete it.
+    The address itself is never stored. Not part of the record signature: it only authorises deletion."""
+    if principal is None or principal == "operator":
+        return None
+    return sign_chunk("owner", principal)[:16]
+
+
+def delete_source(source: str, principal: str | None, operator: bool, owner: str | None = None) -> dict:
+    """Remove every chunk of one document (all tiers) from the shared knowledge base. An operator may delete any; a
+    public client only the documents it added itself; a document from before ownership was recorded needs an operator.
+    `owner` is the caller's ownership key (profile, else principal); `principal` only drives the quota refund.
+    Returns {"deleted": n, "refused": m}."""
+    tag = owner_tag(owner or principal)
+    deleted = refused = 0
+    for store in (collection, review_store, quarantine_store):
+        for cid in [c for c, ch in list(store.items()) if (ch.get("metadata") or {}).get("source") == source]:
+            if not operator and (tag is None or (store[cid].get("metadata") or {}).get("owner") != tag):
+                refused += 1
+                continue
+            store.pop(cid, None)
+            for d in [d for d, v in _kb_digests.items() if v == cid]:
+                del _kb_digests[d]          # the same text can be added again
+            deleted += 1
+    if deleted and not operator and principal in _principal_counts:
+        _principal_counts[principal] = max(0, _principal_counts[principal] - deleted)
+    return {"deleted": deleted, "refused": refused}
 
 
 def _count_principal(principal: str | None) -> None:

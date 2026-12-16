@@ -9,7 +9,9 @@ export function useApiHealth(intervalMs = 8000): HealthState {
   const [state, setState] = useState<HealthState>({ status: "checking" });
   useEffect(() => {
     let alive = true;
-    const tick = () => api.health().then((health) => alive && setState({ status: "online", health })).catch(() => alive && setState({ status: "offline" }));
+    let misses = 0;
+    // The backend answers /health late while it is busy scoring a message. One missed poll is not "offline"; two in a row is.
+    const tick = () => api.health().then((health) => { misses = 0; if (alive) setState({ status: "online", health }); }).catch(() => { misses += 1; if (alive && misses >= 2) setState({ status: "offline" }); });
     tick();
     const id = setInterval(tick, intervalMs);
     return () => { alive = false; clearInterval(id); };

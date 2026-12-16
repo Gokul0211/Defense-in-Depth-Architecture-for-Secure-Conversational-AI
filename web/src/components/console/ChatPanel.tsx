@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Paperclip, Plus, Stop } from "@phosphor-icons/react";
 import clsx from "clsx";
-import { ChatMessage } from "./ChatMessage";
+import { ChatMessage, FileChip } from "./ChatMessage";
 import { AgentSteps, AutonomyPanel } from "./AgentSteps";
 import { ChatHistory } from "./ChatHistory";
 import { ChatPipeline } from "./ChatPipeline";
@@ -35,8 +35,7 @@ export function ChatPanel() {
   const [draft, setDraft] = useState("");
   const [view, setView] = useState<"chat" | "history" | "docs">("chat");
   const kbCount = useChat((s) => s.kb.length);
-  const { kbBusy, kbNote, addPdf, addDoc } = useChat();
-  const [attached, setAttached] = useState<string | null>(null);
+  const { kbBusy, pendingFiles, attachFile, removePendingFile } = useChat();
   const filePick = useRef<HTMLInputElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -45,7 +44,16 @@ export function ChatPanel() {
   const busy = phase === "running";
 
   useEffect(() => { void loadConfig(); }, [loadConfig]);
+  // Leaving the page ends a reply that is still being written (and declines any call waiting for approval): ask first.
+  useEffect(() => {
+    if (phase !== "running") return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [phase]);
   useEffect(() => { void useChat.getState().loadPreferences(); }, []);
+  // A reload keeps the open chat's id; bring its saved messages back (quietly: a chat that was never sent has none).
+  useEffect(() => { const s = useChat.getState(); if (s.messages.length === 0) void s.openConversation(s.sessionId, true); }, []);
 
   // "Rephrase and retry" hands the blocked text back to the composer, to be edited and sent by the user.
   useEffect(() => {
@@ -68,23 +76,19 @@ export function ChatPanel() {
   useEffect(() => { const el = box.current; if (!el) return; el.style.height = "auto"; el.style.height = `${Math.min(el.scrollHeight, 128)}px`; }, [draft, view]);
 
   const submit = (text = draft) => {
-    if (!text.trim() || busy || !online) return;
+    if (!text.trim() || busy || !online || kbBusy) return;
     stick.current = true;
     setDraft(""); void send(text);
     setTimeout(() => box.current?.focus(), 0);
   };
 
-  // Attach = add to the shared knowledge base through L2; chat retrieval then finds it for every later question.
-  const attach = async (file: File | undefined) => {
-    if (!file || kbBusy) return;
-    setAttached(file.name);
-    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) await addPdf(file);
-    else if (/\.(txt|md)$/i.test(file.name) || file.type.startsWith("text/")) await addDoc(await file.text(), file.name);
-    else useChat.setState({ kbNote: { tone: "error", text: "Attach a PDF, .txt or .md file." } });
-  };
+  // Attach = L2 scans it into the knowledge base; the file then rides on the next message you send, and answers
+  // in this chat are drawn from it.
+  const attach = (file: File | undefined) => { if (file) void attachFile(file); };
 
   const lastUser = messages.reduce((acc, m, i) => (m.role === "user" ? i : acc), -1);
   const lastAssistant = messages.reduce((acc, m, i) => (m.role === "assistant" ? i : acc), -1);
+  const lastText = lastAssistant >= 0 ? messages[lastAssistant].text : "";
   const streaming = messages.some((m) => m.streaming);
 
   return (
@@ -113,7 +117,10 @@ export function ChatPanel() {
         : view === "history" ? <ChatHistory onOpened={() => { stick.current = true; setView("chat"); }} /> : <>
       <ChatPipeline phase={phase} stages={stages} last={last} live={live} />
 
-      <div ref={scroller} data-lenis-prevent className="pane-scroll min-h-0 flex-1 overflow-y-auto p-4" aria-live="polite" aria-label="Conversation">
+      {/* One short announcement when a reply has arrived; the transcript itself is not a live region, so a screen
+          reader is not told the whole conversation again each time a piece of the answer is released. */}
+      <p className="sr-only-text" role="status">{phase === "done" && lastText ? `Reply: ${lastText.slice(0, 400)}` : ""}</p>
+      <div ref={scroller} data-lenis-prevent tabIndex={0} role="region" className="pane-scroll min-h-0 flex-1 overflow-y-auto p-4" aria-label="Conversation">
         <div ref={content} className="space-y-3">
           {messages.length === 0 ? (
             <div className="flex min-h-[16rem] flex-col justify-center">
@@ -147,11 +154,10 @@ export function ChatPanel() {
       <div className="border-t border-line p-3">
         {!online && <p className="mb-2 text-[0.8125rem] text-fg-2">{health.status === "checking" ? "Checking the backend..." : "Backend offline. Start it with python main.py."}</p>}
         {noKey && <p className="mb-2 text-[0.8125rem] text-accent-text">The backend has no LLM key set. Add GROQ_API_KEY to .env to get model replies.</p>}
-        {attached && (kbBusy || kbNote) && (
-          <p role="status" className={clsx("mb-2 border px-3 py-2 text-[0.8125rem]", kbNote?.tone === "error" ? "border-accent text-accent-text" : kbNote?.tone === "hot" ? "border-fg text-fg" : "border-line-strong text-fg-2")}>
-            <span className="mono text-fg">{attached}</span>{kbBusy ? ": scanning through L2..." : `: ${kbNote?.text}`}
-            {!kbBusy && kbNote?.tone !== "error" && <> Ask about it below.</>}
-          </p>
+        {pendingFiles.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5" role="status" aria-label="Attached documents">
+            {pendingFiles.map((f) => <FileChip key={f.name} f={f} onRemove={() => removePendingFile(f.name)} />)}
+          </div>
         )}
         <form onSubmit={(e) => { e.preventDefault(); if (busy) stop(); else submit(); }}
           onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) e.preventDefault(); }}
@@ -160,7 +166,7 @@ export function ChatPanel() {
           <input ref={filePick} type="file" accept="application/pdf,.pdf,.txt,.md,text/plain,text/markdown" className="hidden"
             onChange={(e) => { void attach(e.target.files?.[0]); e.target.value = ""; }} />
           <button type="button" onClick={() => filePick.current?.click()} disabled={!online || kbBusy} aria-label="Attach a document (PDF, .txt or .md)"
-            title="Attach a document. It is scanned by L2 and added to the knowledge base, so the model can answer questions about it."
+            title="Attach a document. L2 scans it and adds it to the knowledge base; this chat then answers from it."
             className="grid size-9 shrink-0 place-items-center text-fg-2 hover:bg-paper-2 hover:text-fg disabled:opacity-30">
             <Paperclip size={16} aria-hidden />
           </button>
@@ -173,7 +179,7 @@ export function ChatPanel() {
               <Stop size={14} weight="fill" aria-hidden />
             </button>
           ) : (
-            <button type="submit" aria-label="Send" disabled={!online || !draft.trim()} className="grid size-9 shrink-0 place-items-center border border-fg bg-accent text-fg transition-[transform,background-color] hover:bg-accent-hover active:scale-95 disabled:opacity-30">
+            <button type="submit" aria-label="Send" disabled={!online || kbBusy || !draft.trim()} className="grid size-9 shrink-0 place-items-center border border-fg bg-accent text-fg transition-[transform,background-color] hover:bg-accent-hover active:scale-95 disabled:opacity-30">
               <ArrowUp size={16} weight="bold" aria-hidden />
             </button>
           )}
